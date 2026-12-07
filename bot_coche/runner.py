@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-import html
+import json
+import shutil
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import Settings
 from .database import Database, utc_now_iso
@@ -55,112 +59,53 @@ class ScanSummary:
 
 
 def export_static_ranking(db: Database, settings: Settings) -> str:
-    """Genera docs/index.html con el ranking actualizado para GitHub Pages / acceso directo."""
+    """Genera docs/index.html, docs/data.json y estaticos con TODOS los coches para GitHub Pages."""
     settings.docs_dir.mkdir(parents=True, exist_ok=True)
-    rows = db.get_listings(tab="ranking", limit=80)
-    stats = db.get_stats()
     generated_at = utc_now_iso()
+    items = db.get_all_listings_for_export()
+    stats = db.get_stats()
+    sources = db.get_latest_source_runs()
 
-    cards_html: list[str] = []
-    for idx, r in enumerate(rows, 1):
-        title = html.escape(str(r.get("title") or ""))
-        url = html.escape(str(r.get("url") or ""))
-        prov = html.escape(str(r.get("province") or r.get("city") or "España"))
-        source = html.escape(str(r.get("source") or ""))
-        fuel = html.escape(str(r.get("fuel") or "N/D"))
-        dgt = html.escape(str(r.get("dgt_label") or "-"))
-        price_val = r.get("effective_price")
-        price_str = f"{price_val:,} €".replace(",", ".") if price_val else "N/D"
-        km_val = r.get("km")
-        km_str = f"{km_val:,} km".replace(",", ".") if km_val is not None else "N/D"
-        year = r.get("year") or "N/D"
-        img = html.escape(str(r.get("image_url") or ""))
-        eq_tags = ", ".join(r.get("equipment_tags") or []) or (
-            "Probable" if r.get("equipment_status") == "probable" else "Sin confirmar"
-        )
-        exc_badge = (
-            f"<span class='badge badge-exc'>⭐ Excepción: {html.escape(r.get('exception_reason') or '')}</span>"
-            if r.get("is_exception")
-            else ""
-        )
-        drop_badge = (
-            f"<span class='badge badge-drop'>📉 -{r['price_drop_eur']:,} €</span>".replace(",", ".")
-            if (r.get("price_drop_eur") or 0) > 0
-            else ""
-        )
-        warn_html = (
-            "<div class='warn'>⚠️ " + html.escape(" · ".join(r.get("warnings") or [])) + "</div>"
-            if r.get("warnings")
-            else ""
-        )
-        pros_html = (
-            "<div class='pros'>✅ " + html.escape(" · ".join(r.get("pros") or [])) + "</div>"
-            if r.get("pros")
-            else ""
-        )
-        img_tag = f"<img src='{img}' alt='{title}' loading='lazy'/>" if img else "<div class='no-img'>🚗</div>"
-        cards_html.append(
-            f"""
-            <article class="card">
-              <div class="thumb">{img_tag}<span class="rank">#{idx}</span><span class="score">{r['score']} pts</span></div>
-              <div class="body">
-                <div class="top-row"><h3><a href="{url}" target="_blank" rel="noopener">{title}</a></h3><span class="price">{price_str}</span></div>
-                <div class="meta">📅 {year} · 🛣 {km_str} · ⛽ {fuel} · 🏷 {dgt} · 📍 {prov} · 🏢 {source}</div>
-                <div class="badges"><span class="badge">📷 {html.escape(eq_tags)}</span>{exc_badge}{drop_badge}</div>
-                {pros_html}{warn_html}
-              </div>
-            </article>
-            """
-        )
+    payload = {
+        "mode": "static",
+        "generated_at": generated_at,
+        "settings": {
+            "max_price_eur": settings.max_price_eur,
+            "exception_max_price_eur": settings.exception_max_price_eur,
+            "max_km": settings.max_km,
+            "exception_max_km": settings.exception_max_km,
+            "scan_interval_minutes": settings.scan_interval_minutes,
+        },
+        "stats": stats,
+        "sources": sources,
+        "items": items,
+    }
+    (settings.docs_dir / "data.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
 
-    html_doc = f"""<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>bot_coche — Ranking Automáticos &lt;15.000€</title>
-  <style>
-    body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:24px;}}
-    .wrap{{max-width:1050px;margin:0 auto;}}
-    header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px;border-bottom:1px solid #1e293b;padding-bottom:14px;}}
-    h1{{margin:0;font-size:1.45rem;}}
-    .stats{{color:#94a3b8;font-size:.9rem;}}
-    .grid{{display:grid;gap:14px;}}
-    .card{{display:grid;grid-template-columns:190px 1fr;gap:14px;background:#1e293b;border:1px solid #334155;border-radius:12px;overflow:hidden;padding:12px;}}
-    @media(max-width:680px){{.card{{grid-template-columns:1fr;}}}}
-    .thumb{{position:relative;height:130px;background:#0b1220;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;}}
-    .thumb img{{width:100%;height:100%;object-fit:cover;}}
-    .no-img{{font-size:2.4rem;}}
-    .rank{{position:absolute;top:6px;left:6px;background:rgba(15,23,42,.85);padding:2px 8px;border-radius:999px;font-weight:700;font-size:.8rem;}}
-    .score{{position:absolute;bottom:6px;right:6px;background:#16a34a;color:#fff;padding:3px 9px;border-radius:999px;font-weight:700;font-size:.85rem;}}
-    .top-row{{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;}}
-    h3{{margin:0;font-size:1.05rem;}}
-    h3 a{{color:#f8fafc;text-decoration:none;}}
-    h3 a:hover{{text-decoration:underline;color:#38bdf8;}}
-    .price{{font-size:1.15rem;font-weight:800;color:#38bdf8;white-space:nowrap;}}
-    .meta{{color:#cbd5e1;font-size:.88rem;margin:6px 0;}}
-    .badges{{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}}
-    .badge{{background:#334155;padding:2px 8px;border-radius:6px;font-size:.78rem;}}
-    .badge-exc{{background:#854d0e;color:#fef08a;}}
-    .badge-drop{{background:#14532d;color:#bbf7d0;}}
-    .pros{{color:#86efac;font-size:.83rem;margin-top:4px;}}
-    .warn{{color:#fde047;font-size:.83rem;margin-top:4px;}}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <header>
-      <div>
-        <h1>🚗 Ranking Automáticos (&lt;15.000 € · &lt;100.000 km · Cámara/Pantalla)</h1>
-        <div class="stats">Setenil de las Bodegas / Ronda / Ronda–Málaga / Viajes · Actualizado: {generated_at}</div>
-      </div>
-      <div class="stats">En ranking: <b>{stats.get('ranking_count', 0)}</b> · Total BD: <b>{stats.get('total', 0)}</b></div>
-    </header>
-    <section class="grid">{''.join(cards_html) or '<p>No hay anuncios todavía.</p>'}</section>
-  </div>
-</body>
-</html>"""
+    web_dir = Path(__file__).resolve().parent / "web"
+    static_dir = web_dir / "static"
+    for asset in ("styles.css", "app.js"):
+        src_asset = static_dir / asset
+        if src_asset.exists():
+            shutil.copy2(src_asset, settings.docs_dir / asset)
 
+    env = Environment(
+        loader=FileSystemLoader(str(web_dir / "templates")),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    template = env.get_template("dashboard.html")
+    html_doc = template.render(
+        mode="static",
+        css_href="./styles.css",
+        js_src="./app.js",
+        data_url="./data.json",
+        repo_url="https://github.com/BrotherZ11/bot_coche",
+        max_price=settings.max_price_eur,
+        max_km=settings.max_km,
+        interval_min=60,
+    )
     out_path = settings.docs_dir / "index.html"
     out_path.write_text(html_doc, encoding="utf-8")
     return str(out_path)

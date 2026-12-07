@@ -87,10 +87,47 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
             request,
             "dashboard.html",
             {
+                "mode": "local",
+                "css_href": "/static/styles.css",
+                "js_src": "/static/app.js",
+                "data_url": "/api/export",
+                "repo_url": "https://github.com/BrotherZ11/bot_coche",
                 "max_price": cfg.max_price_eur,
                 "max_km": cfg.max_km,
                 "interval_min": cfg.scan_interval_minutes,
             },
+        )
+
+    async def api_export(_: Request) -> JSONResponse:
+        active_cfg = _effective_cfg()
+        next_run = None
+        if coordinator.scheduler:
+            job = coordinator.scheduler.get_job("car_scan")
+            if job and job.next_run_time:
+                next_run = job.next_run_time.isoformat()
+
+        notifier = TelegramNotifier(active_cfg.telegram_bot_token, active_cfg.telegram_chat_id)
+        return JSONResponse(
+            {
+                "mode": "local",
+                "generated_at": utc_now_iso(),
+                "settings": {
+                    "max_price_eur": active_cfg.max_price_eur,
+                    "exception_max_price_eur": active_cfg.exception_max_price_eur,
+                    "max_km": active_cfg.max_km,
+                    "exception_max_km": active_cfg.exception_max_km,
+                    "scan_interval_minutes": active_cfg.scan_interval_minutes,
+                },
+                "is_scanning": coordinator.is_scanning,
+                "last_scan_at": coordinator.last_scan_at,
+                "last_summary": coordinator.last_summary,
+                "last_error": coordinator.last_error,
+                "next_run_at": next_run,
+                "telegram_configured": notifier.is_configured,
+                "stats": db.get_stats(),
+                "sources": db.get_latest_source_runs(),
+                "items": db.get_all_listings_for_export(),
+            }
         )
 
     async def api_listings(request: Request) -> JSONResponse:
@@ -208,6 +245,7 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
 
     routes = [
         Route("/", index, methods=["GET"]),
+        Route("/api/export", api_export, methods=["GET"]),
         Route("/api/listings", api_listings, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
         Route("/api/scan", api_scan, methods=["POST"]),

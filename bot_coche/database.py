@@ -472,7 +472,9 @@ class Database:
         else:
             clauses.append("user_status != 'discarded'")
 
-        if tab == "ranking":
+        if tab == "all":
+            pass
+        elif tab == "ranking":
             clauses.append("(is_exception = 0 OR exception_worthy = 1)")
         elif tab == "budget":
             clauses.append("is_exception = 0")
@@ -516,6 +518,30 @@ class Database:
                 (*params, limit),
             ).fetchall()
             return [self._hydrate_row(r) for r in rows]
+
+    def get_all_listings_for_export(self, limit: int = 2000) -> list[dict[str, Any]]:
+        """Devuelve todos los coches (activos, favoritos, excepciones y descartados) con su historial de precios."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM listings ORDER BY score DESC, effective_price ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            hist_rows = conn.execute(
+                "SELECT listing_id, price, seen_at FROM price_history ORDER BY seen_at ASC, id ASC"
+            ).fetchall()
+
+        history_map: dict[int, list[dict[str, Any]]] = {}
+        for hr in hist_rows:
+            history_map.setdefault(int(hr["listing_id"]), []).append(
+                {"price": int(hr["price"]), "seen_at": str(hr["seen_at"])}
+            )
+
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            item = self._hydrate_row(r)
+            item["price_history"] = history_map.get(int(item["id"]), [])
+            items.append(item)
+        return items
 
     def get_stats(self) -> dict[str, Any]:
         with self.connect() as conn:

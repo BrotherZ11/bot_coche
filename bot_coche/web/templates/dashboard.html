@@ -3,276 +3,169 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>bot_coche — Ranking Automáticos</title>
-  <link rel="stylesheet" href="/static/styles.css"/>
+  <title>bot_coche — Dashboard Completo y Ranking Automáticos</title>
+  <link rel="stylesheet" href="{{ css_href }}"/>
 </head>
-<body>
+<body data-mode="{{ mode }}" data-url="{{ data_url }}" data-repo="{{ repo_url }}">
   <div class="container">
     <header class="topbar">
       <div class="brand">
-        <h1>🚗 bot_coche · Buscador Continuo y Ranking</h1>
-        <p>Automáticos &lt;{{ "{:,}".format(max_price).replace(",", ".") }} € · &lt;{{ "{:,}".format(max_km).replace(",", ".") }} km · Cámara/Pantalla · Setenil / Ronda / Ronda–Málaga · Cada {{ interval_min }} min</p>
+        <div class="brand-row">
+          <h1>🚗 bot_coche · Buscador 24/7 y Ranking Inteligente</h1>
+          <span id="mode-pill" class="pill pill-accent">{{ "Modo Local En Vivo" if mode == "local" else "GitHub Pages 24/7" }}</span>
+          <span id="updated-pill" class="pill">Cargando...</span>
+        </div>
+        <p>Automáticos · Contado &lt;{{ "{:,}".format(max_price).replace(",", ".") }} € · &lt;{{ "{:,}".format(max_km).replace(",", ".") }} km · Cámara/Pantalla · Setenil / Ronda / Ronda–Málaga · Escaneo cada {{ interval_min }} min</p>
       </div>
       <div class="actions">
-        <span id="tg-status" class="src-pill">Telegram: comprobando...</span>
-        <button id="btn-tg-test" class="btn" onclick="testTelegram()">Probar Telegram</button>
-        <button id="btn-scan" class="btn btn-primary" onclick="triggerScan()">🔄 Buscar ahora</button>
+        {% if mode == "local" %}
+          <span id="tg-status" class="pill">Telegram: comprobando...</span>
+          <button id="btn-tg-test" class="btn" onclick="testTelegram()">Probar Telegram</button>
+          <button id="btn-scan" class="btn btn-primary" onclick="triggerScan()">🔄 Buscar ahora</button>
+        {% else %}
+          <a class="btn btn-primary" href="{{ repo_url }}/actions/workflows/scan.yml" target="_blank" rel="noopener">🔄 Forzar escaneo en GitHub</a>
+          <button class="btn" onclick="exportUserPrefs()">💾 Exportar favoritos</button>
+          <label class="btn" style="cursor:pointer;">📂 Importar<input type="file" accept="application/json" hidden onchange="importUserPrefs(event)"/></label>
+        {% endif %}
       </div>
     </header>
 
     <section class="stats-grid">
-      <div class="stat-card"><div class="stat-label">En Ranking</div><div class="stat-value" id="st-ranking">-</div></div>
-      <div class="stat-card"><div class="stat-label">Dentro de Presupuesto</div><div class="stat-value" id="st-budget">-</div></div>
-      <div class="stat-card"><div class="stat-label">Excepciones Muy Buenas</div><div class="stat-value" id="st-exc">-</div></div>
-      <div class="stat-card"><div class="stat-label">Bajadas de Precio</div><div class="stat-value" id="st-drops">-</div></div>
-      <div class="stat-card"><div class="stat-label">Favoritos</div><div class="stat-value" id="st-fav">-</div></div>
-      <div class="stat-card"><div class="stat-label">Con Cámara / Pantalla</div><div class="stat-value" id="st-eq">-</div></div>
+      <div class="stat-card"><div class="stat-label">Mostrados / Total</div><div class="stat-value" id="kpi-shown">-</div></div>
+      <div class="stat-card"><div class="stat-label">Mejor Puntuación</div><div class="stat-value" id="kpi-best">-</div></div>
+      <div class="stat-card"><div class="stat-label">Precio Medio Contado</div><div class="stat-value" id="kpi-avg-price">-</div></div>
+      <div class="stat-card"><div class="stat-label">Km Medios</div><div class="stat-value" id="kpi-avg-km">-</div></div>
+      <div class="stat-card"><div class="stat-label">En Andalucía</div><div class="stat-value" id="kpi-and">-</div></div>
+      <div class="stat-card"><div class="stat-label">Equipo Confirmado</div><div class="stat-value" id="kpi-eq">-</div></div>
     </section>
 
     <div class="sources-bar" id="sources-bar"></div>
 
-    <section class="controls">
+    {% if mode == "local" %}
+    <section class="watchlist-bar">
+      <span>➕ Seguir anuncio concreto:</span>
+      <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier coche o concesionario (ej. https://www.mpautomocion.com/autos/...)"/>
+      <button id="btn-w-add" class="btn" onclick="addWatchlistUrl()">Analizar y seguir</button>
+      <span id="w-msg" class="muted-sm"></span>
+    </section>
+    {% endif %}
+
+    <section class="tabs-bar">
       <div class="tabs" id="tabs">
-        <button class="tab active" data-tab="ranking">🏆 Ranking Top</button>
-        <button class="tab" data-tab="budget">💶 &lt;15k€ y &lt;100k km</button>
-        <button class="tab" data-tab="exceptions">⭐ Excepciones</button>
-        <button class="tab" data-tab="drops">📉 Bajadas</button>
-        <button class="tab" data-tab="favorites">❤️ Favoritos</button>
-        <button class="tab" data-tab="discarded">🗑 Descartados</button>
+        <button class="tab active" data-tab="ranking">🏆 Ranking Top <span class="cnt" id="cnt-ranking">0</span></button>
+        <button class="tab" data-tab="all">🌐 Todos los coches <span class="cnt" id="cnt-all">0</span></button>
+        <button class="tab" data-tab="budget">💶 En presupuesto <span class="cnt" id="cnt-budget">0</span></button>
+        <button class="tab" data-tab="exceptions">⭐ Excepciones <span class="cnt" id="cnt-exceptions">0</span></button>
+        <button class="tab" data-tab="andalucia">📍 Andalucía <span class="cnt" id="cnt-andalucia">0</span></button>
+        <button class="tab" data-tab="drops">📉 Bajadas <span class="cnt" id="cnt-drops">0</span></button>
+        <button class="tab" data-tab="favorites">❤️ Favoritos <span class="cnt" id="cnt-favorites">0</span></button>
+        <button class="tab" data-tab="compare">⚖️ Comparar <span class="cnt" id="cnt-compare">0</span></button>
+        <button class="tab" data-tab="discarded">🗑 Descartados <span class="cnt" id="cnt-discarded">0</span></button>
       </div>
-      <div class="filters">
-        <input id="f-q" class="input" type="search" placeholder="Buscar marca, modelo, ciudad..."/>
-        <select id="f-source" class="select">
-          <option value="">Todas las webs</option>
-          <option value="wallapop">Wallapop</option>
-          <option value="autoscout24">AutoScout24</option>
-          <option value="coches_com">Coches.com</option>
-          <option value="autocasion">Autocasión</option>
-          <option value="mp_automocion">MP Automoción</option>
-          <option value="andalucia_dealers">Concesionarios Andalucía</option>
-          <option value="ocasionplus">OcasionPlus</option>
-          <option value="clicars">Clicars</option>
-          <option value="flexicar">Flexicar</option>
-          <option value="driveris">Driveris</option>
-          <option value="autohero">Autohero</option>
-          <option value="web_discovery">Web / Locales</option>
-          <option value="watchlist">Watchlist URL</option>
-        </select>
-        <label class="check"><input type="checkbox" id="f-and"/> Solo Andalucía</label>
-        <label class="check"><input type="checkbox" id="f-cam"/> Equipo confirmado</label>
-        <label class="check"><input type="checkbox" id="f-cash"/> Solo contado confirmado</label>
+      <div class="view-actions">
+        <button class="btn btn-sm" id="btn-toggle-charts" onclick="toggleCharts()">📊 Gráficos</button>
+        <button class="btn btn-sm" id="btn-view-cards" onclick="setViewMode('cards')">Tarjetas</button>
+        <button class="btn btn-sm" id="btn-view-table" onclick="setViewMode('table')">Tabla</button>
       </div>
     </section>
 
-    <section class="controls" style="padding:10px 12px;margin-top:-8px;">
-      <div style="display:flex;gap:8px;flex:1;flex-wrap:wrap;align-items:center;">
-        <span style="font-size:0.85rem;color:var(--muted);">➕ Seguir anuncio concreto:</span>
-        <input id="w-url" class="input" style="flex:1;min-width:260px;" type="url" placeholder="Pega aquí la URL de un coche (ej. https://www.mpautomocion.com/autos/...)"/>
-        <button id="btn-w-add" class="btn" onclick="addWatchlistUrl()">Analizar y seguir</button>
-        <span id="w-msg" style="font-size:0.82rem;color:var(--muted);"></span>
+    <section class="filters-panel">
+      <div class="filters-row">
+        <input id="f-q" class="input search-input" type="search" placeholder="🔍 Buscar marca, modelo, versión, ciudad, provincia, vendedor..."/>
+        <select id="f-sort" class="select">
+          <option value="score">Orden: Mejor puntuación</option>
+          <option value="price_asc">Orden: Precio más bajo</option>
+          <option value="price_desc">Orden: Precio más alto</option>
+          <option value="km_asc">Orden: Menos kilómetros</option>
+          <option value="year_desc">Orden: Más reciente</option>
+          <option value="andalucia">Orden: Más cerca de Setenil/Ronda</option>
+          <option value="drop_desc">Orden: Mayor bajada de precio</option>
+          <option value="newest">Orden: Recién encontrados</option>
+        </select>
+        <button class="btn btn-sm" onclick="resetFilters()">↺ Limpiar filtros</button>
+      </div>
+
+      <div class="sliders-grid">
+        <label class="slider-box">
+          <span>Precio máx.: <strong id="lbl-price">17.000 €</strong></span>
+          <input type="range" id="r-price" min="5000" max="17000" step="250" value="17000"/>
+        </label>
+        <label class="slider-box">
+          <span>Km máx.: <strong id="lbl-km">130.000 km</strong></span>
+          <input type="range" id="r-km" min="10000" max="130000" step="5000" value="130000"/>
+        </label>
+        <label class="slider-box">
+          <span>Año mín.: <strong id="lbl-year">2014</strong></span>
+          <input type="range" id="r-year" min="2014" max="2026" step="1" value="2014"/>
+        </label>
+        <label class="slider-box">
+          <span>Puntuación mín.: <strong id="lbl-score">0 pts</strong></span>
+          <input type="range" id="r-score" min="0" max="90" step="2" value="0"/>
+        </label>
+      </div>
+
+      <div class="selects-grid">
+        <select id="f-make" class="select"><option value="">Todas las marcas</option></select>
+        <select id="f-fuel" class="select"><option value="">Todos los combustibles</option></select>
+        <select id="f-dgt" class="select">
+          <option value="">Todas las etiquetas DGT</option>
+          <option value="0">Etiqueta 0</option>
+          <option value="ECO">Etiqueta ECO</option>
+          <option value="C">Etiqueta C</option>
+          <option value="B">Etiqueta B</option>
+        </select>
+        <select id="f-province" class="select"><option value="">Todas las provincias</option></select>
+        <select id="f-source" class="select"><option value="">Todas las plataformas</option></select>
+        <select id="f-seller" class="select">
+          <option value="">Todos los vendedores</option>
+          <option value="particular">Particular</option>
+          <option value="concesionario">Concesionario</option>
+          <option value="concesionario_oficial">Concesionario oficial</option>
+          <option value="compraventa">Compraventa</option>
+          <option value="descubrimiento_web">Descubrimiento web</option>
+        </select>
+      </div>
+
+      <div class="toggles-row">
+        <label class="check"><input type="checkbox" id="f-cash"/> 💵 Solo contado confirmado</label>
+        <label class="check"><input type="checkbox" id="f-cam"/> 📷 Con cámara</label>
+        <label class="check"><input type="checkbox" id="f-scr"/> 📱 Con pantalla / CarPlay</label>
+        <label class="check"><input type="checkbox" id="f-eco"/> 🌿 Solo ECO / 0</label>
+        <label class="check"><input type="checkbox" id="f-safe"/> 🛡️ Sin alertas críticas</label>
+      </div>
+    </section>
+
+    <section id="charts-panel" class="charts-panel">
+      <div class="chart-card scatter-card">
+        <div class="chart-head">
+          <h3>📈 Mapa Oportunidades: Precio Contado vs Kilómetros</h3>
+          <span class="muted-sm">Zona verde = objetivo (&le;15.000 € y &le;100.000 km) · Haz clic en un punto para ver el coche</span>
+        </div>
+        <div id="scatter-wrap" class="scatter-wrap"></div>
+      </div>
+      <div class="chart-card">
+        <h3>⛽ Combustible y Etiquetas</h3>
+        <div id="fuel-chart" class="bars-list"></div>
+      </div>
+      <div class="chart-card">
+        <h3>🏷️ Top Marcas Filtradas</h3>
+        <div id="make-chart" class="bars-list"></div>
       </div>
     </section>
 
     <main id="listings-root" class="list">
-      <div class="empty">Cargando ranking...</div>
+      <div class="empty">Cargando catálogo de vehículos...</div>
     </main>
   </div>
 
-<script>
-let currentTab = "ranking";
-let scanPoll = null;
+  <!-- Modal de detalle completo + calculadora préstamo personal vs financiado -->
+  <div id="detail-modal" class="modal hidden" onclick="if(event.target===this) closeModal()">
+    <div class="modal-dialog">
+      <button class="modal-close" onclick="closeModal()">✕</button>
+      <div id="modal-body"></div>
+    </div>
+  </div>
 
-const fmtEur = v => v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " €";
-const fmtKm = v => v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " km";
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-
-async function loadStatus() {
-  const r = await fetch("/api/status");
-  const d = await r.json();
-  const st = d.stats || {};
-  document.getElementById("st-ranking").textContent = st.ranking_count ?? 0;
-  document.getElementById("st-budget").textContent = st.budget_count ?? 0;
-  document.getElementById("st-exc").textContent = st.exception_worthy_count ?? 0;
-  document.getElementById("st-drops").textContent = st.drops_count ?? 0;
-  document.getElementById("st-fav").textContent = st.favorites_count ?? 0;
-  document.getElementById("st-eq").textContent = st.equipped_count ?? 0;
-
-  const tgEl = document.getElementById("tg-status");
-  tgEl.textContent = d.telegram_configured ? "Telegram: activo ✅" : "Telegram: sin configurar (.env)";
-  tgEl.className = "src-pill " + (d.telegram_configured ? "ok" : "");
-
-  const btn = document.getElementById("btn-scan");
-  btn.disabled = !!d.is_scanning;
-  btn.textContent = d.is_scanning ? "⏳ Escaneando webs..." : "🔄 Buscar ahora";
-
-  const sb = document.getElementById("sources-bar");
-  const runs = d.sources || [];
-  sb.innerHTML = "<span class='src-pill'>Fuentes:</span>" + runs.map(s =>
-    `<span class="src-pill ${s.status === 'ok' ? 'ok' : 'err'}" title="${esc(s.error_message || '')}">${esc(s.source)}: ${s.found_count} (+${s.new_count})</span>`
-  ).join("");
-
-  if (d.is_scanning && !scanPoll) {
-    scanPoll = setInterval(async () => { await loadStatus(); await loadListings(); }, 3000);
-  } else if (!d.is_scanning && scanPoll) {
-    clearInterval(scanPoll);
-    scanPoll = null;
-  }
-}
-
-async function loadListings() {
-  const params = new URLSearchParams({
-    tab: currentTab,
-    source: document.getElementById("f-source").value,
-    andalucia_only: document.getElementById("f-and").checked ? "1" : "0",
-    camera_only: document.getElementById("f-cam").checked ? "1" : "0",
-    cash_only: document.getElementById("f-cash").checked ? "1" : "0",
-    q: document.getElementById("f-q").value.trim(),
-    limit: "100"
-  });
-  const r = await fetch("/api/listings?" + params.toString());
-  const d = await r.json();
-  const root = document.getElementById("listings-root");
-  const items = d.items || [];
-  if (!items.length) {
-    root.innerHTML = `<div class="empty">No hay coches para este filtro todavía. Pulsa <b>🔄 Buscar ahora</b> para lanzar un escaneo.</div>`;
-    return;
-  }
-
-  root.innerHTML = items.map((c, idx) => {
-    const scoreCls = c.score >= 78 ? "score-hi" : (c.score >= 60 ? "score-mid" : "score-lo");
-    const imgHtml = c.image_url ? `<img src="${esc(c.image_url)}" alt="${esc(c.title)}" loading="lazy"/>` : `<div class="no-img">🚗</div>`;
-    const eqText = (c.equipment_tags && c.equipment_tags.length)
-      ? c.equipment_tags.join(" · ")
-      : (c.equipment_status === "probable" ? "Equipo probable" : "Sin confirmar");
-    const eqCls = c.equipment_status === "confirmado" ? "badge-green" : (c.equipment_status === "probable" ? "badge-amber" : "");
-
-    const finSub = c.price_is_financed_only
-      ? `<div class="price-sub">⚠️ Solo financiado (est. ~${fmtEur(Math.round(c.effective_price * 1.12))})</div>`
-      : (c.price_financed && c.price_cash ? `<div class="price-sub">💵 Contado (financiado: ${fmtEur(c.price_financed)})</div>` : `<div class="price-sub">💵 Al contado</div>`);
-
-    const excBadge = c.is_exception ? `<span class="badge badge-amber">⭐ Excepción (${esc(c.exception_reason)})</span>` : "";
-    const dropBadge = c.price_drop_eur > 0 ? `<span class="badge badge-green">📉 Baja -${fmtEur(c.price_drop_eur)}</span>` : "";
-    const dgtBadge = c.dgt_label ? `<span class="badge">🏷 Etiqueta ${esc(c.dgt_label)}</span>` : "";
-    const alts = (c.alt_urls || []).map(a => `<a class="badge" href="${esc(a.url)}" target="_blank" rel="noopener">También en ${esc(a.source)}</a>`).join("");
-
-    const bd = c.score_breakdown || {};
-    const bdHtml = `<span>Valor ${bd.valor ?? 0}/25</span><span>Km ${bd.kilometraje ?? 0}/18</span><span>Setenil/Málaga ${bd.perfil_uso ?? 0}/22</span><span>Equipo ${bd.equipamiento ?? 0}/15</span><span>Fiabilidad ${bd.fiabilidad ?? 0}/12</span><span>Zona ${bd.ubicacion ?? 0}/8</span>`;
-    const prosHtml = (c.pros && c.pros.length) ? `<div class="pros">✅ ${c.pros.map(esc).join(" · ")}</div>` : "";
-    const warnsHtml = (c.warnings && c.warnings.length) ? `<div class="warns">⚠️ ${c.warnings.map(esc).join(" · ")}</div>` : "";
-    const isFav = c.user_status === "favorite";
-    const isDisc = c.user_status === "discarded";
-
-    return `
-      <article class="card ${c.is_exception ? 'is-exception' : ''}">
-        <div class="thumb">
-          ${imgHtml}
-          <span class="rank-badge">#${idx + 1}</span>
-          <span class="score-badge ${scoreCls}">${c.score} pts</span>
-        </div>
-        <div>
-          <div class="card-head">
-            <h3 class="card-title"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
-            <div class="price-box">
-              <div class="price-main">${fmtEur(c.effective_price)}</div>
-              ${finSub}
-            </div>
-          </div>
-          <div class="meta">
-            📅 ${c.year || "N/D"} · 🛣 ${fmtKm(c.km)} · ⛽ ${esc(c.fuel || "N/D")}${c.power_hp ? ` (${c.power_hp} CV)` : ""} · 📍 ${esc([c.city, c.province].filter(Boolean).join(", ") || "España")} · 🏢 ${esc(c.source)} (${esc(c.seller_type)})
-          </div>
-          <div class="badges">
-            <span class="badge ${eqCls}">📷 ${esc(eqText)}</span>
-            ${dgtBadge}${excBadge}${dropBadge}${alts}
-          </div>
-          <div class="breakdown">${bdHtml}</div>
-          ${prosHtml}${warnsHtml}
-          <div class="card-foot">
-            <div class="note-box">
-              <input class="input" id="note-${c.id}" value="${esc(c.user_note || '')}" placeholder="Nota personal (ej. llamado, buen estado)..."/>
-              <button class="btn btn-sm" onclick="saveNote(${c.id})">Guardar</button>
-            </div>
-            <div class="actions">
-              <a class="btn btn-sm" href="${esc(c.url)}" target="_blank" rel="noopener">Abrir anuncio ↗</a>
-              <button class="btn btn-sm btn-fav ${isFav ? 'active' : ''}" onclick="setStatus(${c.id}, '${isFav ? 'active' : 'favorite'}')">${isFav ? '★ Favorito' : '☆ Favorito'}</button>
-              <button class="btn btn-sm btn-del" onclick="setStatus(${c.id}, '${isDisc ? 'active' : 'discarded'}')">${isDisc ? '↩ Restaurar' : '✕ Descartar'}</button>
-            </div>
-          </div>
-        </div>
-      </article>
-    `;
-  }).join("");
-}
-
-async function triggerScan() {
-  await fetch("/api/scan", {method: "POST"});
-  await loadStatus();
-}
-
-async function setStatus(id, status) {
-  await fetch(`/api/listings/${id}/status`, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({status})
-  });
-  await loadStatus();
-  await loadListings();
-}
-
-async function saveNote(id) {
-  const note = document.getElementById(`note-${id}`).value;
-  await fetch(`/api/listings/${id}/note`, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({note})
-  });
-}
-
-async function testTelegram() {
-  const r = await fetch("/api/telegram/test", {method: "POST"});
-  const d = await r.json();
-  alert(d.ok ? "✅ Mensaje de prueba enviado a tu Telegram." : "❌ " + (d.error || "No se pudo enviar."));
-}
-
-async function addWatchlistUrl() {
-  const input = document.getElementById("w-url");
-  const msg = document.getElementById("w-msg");
-  const url = input.value.trim();
-  if (!url) return;
-  msg.textContent = "Analizando enlace...";
-  const r = await fetch("/api/watchlist", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({url})
-  });
-  const d = await r.json();
-  if (d.analyzed) {
-    msg.textContent = `✅ Añadido: ${d.item.title} (${d.item.score}/100)`;
-    input.value = "";
-    await loadStatus();
-    await loadListings();
-  } else {
-    msg.textContent = d.error || "Guardado para próximos escaneos.";
-  }
-}
-
-document.querySelectorAll("#tabs .tab").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#tabs .tab").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    currentTab = btn.dataset.tab;
-    loadListings();
-  });
-});
-
-["f-source", "f-and", "f-cam", "f-cash"].forEach(id => document.getElementById(id).addEventListener("change", loadListings));
-document.getElementById("f-q").addEventListener("input", () => {
-  clearTimeout(window._qTimer);
-  window._qTimer = setTimeout(loadListings, 250);
-});
-
-loadStatus();
-loadListings();
-setInterval(() => { loadStatus(); loadListings(); }, 30000);
-</script>
+  <script src="{{ js_src }}"></script>
 </body>
 </html>

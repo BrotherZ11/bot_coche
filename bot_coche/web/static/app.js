@@ -1,0 +1,784 @@
+/* Dashboard dinamico completo bot_coche (compatible con modo local y GitHub Pages) */
+
+const MODE = document.body.dataset.mode || "static";
+const DATA_URL = document.body.dataset.url || "./data.json";
+const LOCAL_PREFS_KEY = "bot_coche_user_prefs_v1";
+
+const ANDALUSIA = new Set([
+  "malaga", "málaga", "cadiz", "cádiz", "sevilla", "cordoba", "córdoba",
+  "granada", "huelva", "jaen", "jaén", "almeria", "almería"
+]);
+
+let rawPayload = null;
+let allItems = [];
+let filteredItems = [];
+let currentTab = "ranking";
+let viewMode = "cards";
+let chartsVisible = true;
+let compareIds = new Set();
+let scanPoll = null;
+let userPrefs = loadLocalPrefs();
+
+const fmtEur = v => (v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " €");
+const fmtKm = v => (v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " km");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[c]));
+
+function loadLocalPrefs() {
+  try {
+    const raw = localStorage.getItem(LOCAL_PREFS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return { statuses: {}, notes: {}, compare: [] };
+}
+
+function saveLocalPrefs() {
+  try {
+    userPrefs.compare = Array.from(compareIds);
+    localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(userPrefs));
+  } catch (_) {}
+}
+
+function effectiveStatus(item) {
+  if (MODE === "static" && userPrefs.statuses[item.id]) {
+    return userPrefs.statuses[item.id];
+  }
+  return item.user_status || "active";
+}
+
+function effectiveNote(item) {
+  if (MODE === "static" && Object.prototype.hasOwnProperty.call(userPrefs.notes, item.id)) {
+    return userPrefs.notes[item.id];
+  }
+  return item.user_note || "";
+}
+
+function isAndalucia(item) {
+  const p = String(item.province || item.city || "").toLowerCase();
+  for (const ap of ANDALUSIA) {
+    if (p.includes(ap)) return true;
+  }
+  return false;
+}
+
+function hasCriticalWarning(item) {
+  return (item.warnings || []).some(w => String(w).includes("⚠️"));
+}
+
+function relativeTime(iso) {
+  if (!iso) return "N/D";
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return iso;
+  const mins = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60000));
+  if (mins < 2) return "Hace un momento";
+  if (mins < 60) return `Hace ${mins} min`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `Hace ${hrs} h`;
+  return dt.toLocaleString("es-ES", { dateStyle: "short", timeStyle: "short" });
+}
+
+async function loadAllData() {
+  const sep = DATA_URL.includes("?") ? "&" : "?";
+  const resp = await fetch(`${DATA_URL}${sep}_ts=${Date.now()}`);
+  rawPayload = await resp.json();
+  allItems = (rawPayload.items || []).map(it => ({
+    ...it,
+    _andalucia: isAndalucia(it),
+    _critical: hasCriticalWarning(it),
+  }));
+
+  if (Array.isArray(userPrefs.compare) && compareIds.size === 0) {
+    userPrefs.compare.forEach(id => compareIds.add(id));
+  }
+
+  populateDynamicSelects();
+  renderHeaderAndSources();
+  applyFiltersAndRender();
+}
+
+function populateDynamicSelects() {
+  const fillSelect = (id, labelAll, values) => {
+    const sel = document.getElementById(id);
+    const prev = sel.value;
+    const sorted = Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b, "es"));
+    sel.innerHTML = `<option value="">${labelAll}</option>` + sorted.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+    if (sorted.includes(prev)) sel.value = prev;
+  };
+  fillSelect("f-make", "Todas las marcas", allItems.map(i => i.make));
+  fillSelect("f-fuel", "Todos los combustibles", allItems.map(i => i.fuel));
+  fillSelect("f-province", "Todas las provincias", allItems.map(i => i.province));
+  fillSelect("f-source", "Todas las plataformas", allItems.map(i => i.source));
+}
+
+function renderHeaderAndSources() {
+  const upd = document.getElementById("updated-pill");
+  const stamp = rawPayload.last_scan_at || rawPayload.generated_at || (rawPayload.stats || {}).last_seen_at;
+  upd.textContent = `Actualizado: ${relativeTime(stamp)}`;
+  upd.title = stamp || "";
+
+  if (MODE === "local") {
+    const tg = document.getElementById("tg-status");
+    if (tg) {
+      tg.textContent = rawPayload.telegram_configured ? "Telegram: activo ✅" : "Telegram: sin configurar";
+      tg.className = "pill " + (rawPayload.telegram_configured ? "ok" : "");
+    }
+    const btnScan = document.getElementById("btn-scan");
+    if (btnScan) {
+      btnScan.disabled = !!rawPayload.is_scanning;
+      btnScan.textContent = rawPayload.is_scanning ? "⏳ Escaneando..." : "🔄 Buscar ahora";
+    }
+    if (rawPayload.is_scanning && !scanPoll) {
+      scanPoll = setInterval(loadAllData, 3500);
+    } else if (!rawPayload.is_scanning && scanPoll) {
+      clearInterval(scanPoll);
+      scanPoll = null;
+    }
+  }
+
+  const sb = document.getElementById("sources-bar");
+  const selectedSource = document.getElementById("f-source").value;
+  const runs = rawPayload.sources || [];
+  sb.innerHTML = `<span class="pill">Fuentes (${runs.length}):</span>` + runs.map(s => {
+    const sel = selectedSource === s.source ? "selected" : "";
+    return `<button class="src-chip ${s.status === 'ok' ? 'ok' : 'err'} ${sel}" title="${esc(s.error_message || 'Clic para filtrar')}" onclick="toggleSourceFilter('${esc(s.source)}')">${esc(s.source)}: ${s.found_count} (+${s.new_count})</button>`;
+  }).join("");
+}
+
+function toggleSourceFilter(src) {
+  const sel = document.getElementById("f-source");
+  sel.value = sel.value === src ? "" : src;
+  renderHeaderAndSources();
+  applyFiltersAndRender();
+}
+
+function updateTabCounts() {
+  const active = allItems.filter(i => effectiveStatus(i) !== "discarded");
+  document.getElementById("cnt-ranking").textContent = active.filter(i => !i.is_exception || i.exception_worthy).length;
+  document.getElementById("cnt-all").textContent = active.length;
+  document.getElementById("cnt-budget").textContent = active.filter(i => !i.is_exception).length;
+  document.getElementById("cnt-exceptions").textContent = active.filter(i => i.is_exception).length;
+  document.getElementById("cnt-andalucia").textContent = active.filter(i => i._andalucia).length;
+  document.getElementById("cnt-drops").textContent = active.filter(i => (i.price_drop_eur || 0) > 0).length;
+  document.getElementById("cnt-favorites").textContent = allItems.filter(i => effectiveStatus(i) === "favorite").length;
+  document.getElementById("cnt-compare").textContent = compareIds.size;
+  document.getElementById("cnt-discarded").textContent = allItems.filter(i => effectiveStatus(i) === "discarded").length;
+}
+
+function getSliderValues() {
+  return {
+    maxPrice: Number(document.getElementById("r-price").value),
+    maxKm: Number(document.getElementById("r-km").value),
+    minYear: Number(document.getElementById("r-year").value),
+    minScore: Number(document.getElementById("r-score").value),
+  };
+}
+
+function syncSliderLabels() {
+  const v = getSliderValues();
+  document.getElementById("lbl-price").textContent = v.maxPrice >= 17000 ? "Sin tope (17.000 €)" : fmtEur(v.maxPrice);
+  document.getElementById("lbl-km").textContent = v.maxKm >= 130000 ? "Sin tope (130.000 km)" : fmtKm(v.maxKm);
+  document.getElementById("lbl-year").textContent = String(v.minYear);
+  document.getElementById("lbl-score").textContent = `${v.minScore} pts`;
+}
+
+function applyFiltersAndRender() {
+  syncSliderLabels();
+  updateTabCounts();
+
+  const sl = getSliderValues();
+  const q = document.getElementById("f-q").value.trim().toLowerCase();
+  const make = document.getElementById("f-make").value;
+  const fuel = document.getElementById("f-fuel").value;
+  const dgt = document.getElementById("f-dgt").value;
+  const prov = document.getElementById("f-province").value;
+  const source = document.getElementById("f-source").value;
+  const seller = document.getElementById("f-seller").value;
+  const cashOnly = document.getElementById("f-cash").checked;
+  const camOnly = document.getElementById("f-cam").checked;
+  const scrOnly = document.getElementById("f-scr").checked;
+  const ecoOnly = document.getElementById("f-eco").checked;
+  const safeOnly = document.getElementById("f-safe").checked;
+  const sortMode = document.getElementById("f-sort").value;
+
+  filteredItems = allItems.filter(item => {
+    const st = effectiveStatus(item);
+    if (currentTab === "discarded") {
+      if (st !== "discarded") return false;
+    } else if (currentTab === "compare") {
+      if (!compareIds.has(item.id)) return false;
+    } else {
+      if (st === "discarded") return false;
+    }
+
+    if (currentTab === "ranking" && item.is_exception && !item.exception_worthy) return false;
+    if (currentTab === "budget" && item.is_exception) return false;
+    if (currentTab === "exceptions" && !item.is_exception) return false;
+    if (currentTab === "andalucia" && !item._andalucia) return false;
+    if (currentTab === "drops" && !(item.price_drop_eur > 0)) return false;
+    if (currentTab === "favorites" && st !== "favorite") return false;
+
+    if (sl.maxPrice < 17000 && (item.effective_price || 999999) > sl.maxPrice) return false;
+    if (sl.maxKm < 130000 && item.km != null && item.km > sl.maxKm) return false;
+    if (sl.minYear > 2014 && item.year != null && item.year < sl.minYear) return false;
+    if (sl.minScore > 0 && (item.score || 0) < sl.minScore) return false;
+
+    if (make && item.make !== make) return false;
+    if (fuel && item.fuel !== fuel) return false;
+    if (dgt && item.dgt_label !== dgt) return false;
+    if (prov && item.province !== prov) return false;
+    if (source && item.source !== source) return false;
+    if (seller && item.seller_type !== seller) return false;
+
+    if (cashOnly && item.price_is_financed_only) return false;
+    if (camOnly && !item.has_camera) return false;
+    if (scrOnly && !item.has_screen) return false;
+    if (ecoOnly && !["ECO", "0"].includes(item.dgt_label)) return false;
+    if (safeOnly && item._critical) return false;
+
+    if (q) {
+      const hay = `${item.title} ${item.make} ${item.model} ${item.version} ${item.city} ${item.province} ${item.seller_name} ${item.description}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filteredItems.sort((a, b) => {
+    if (sortMode === "price_asc") return (a.effective_price || 999999) - (b.effective_price || 999999);
+    if (sortMode === "price_desc") return (b.effective_price || 0) - (a.effective_price || 0);
+    if (sortMode === "km_asc") return (a.km ?? 999999) - (b.km ?? 999999);
+    if (sortMode === "year_desc") return (b.year || 0) - (a.year || 0);
+    if (sortMode === "andalucia") return ((b.score_breakdown?.ubicacion || 0) - (a.score_breakdown?.ubicacion || 0)) || (b.score - a.score);
+    if (sortMode === "drop_desc") return (b.price_drop_eur || 0) - (a.price_drop_eur || 0) || (b.score - a.score);
+    if (sortMode === "newest") return String(b.first_seen_at || "").localeCompare(String(a.first_seen_at || ""));
+    return (b.score - a.score) || ((a.effective_price || 999999) - (b.effective_price || 999999));
+  });
+
+  renderKpis();
+  if (chartsVisible) renderCharts();
+  renderMainView();
+}
+
+function renderKpis() {
+  const n = filteredItems.length;
+  document.getElementById("kpi-shown").textContent = `${n} / ${allItems.length}`;
+  if (!n) {
+    document.getElementById("kpi-best").textContent = "-";
+    document.getElementById("kpi-avg-price").textContent = "-";
+    document.getElementById("kpi-avg-km").textContent = "-";
+    document.getElementById("kpi-and").textContent = "0";
+    document.getElementById("kpi-eq").textContent = "0";
+    return;
+  }
+  const best = Math.max(...filteredItems.map(i => i.score || 0));
+  const prices = filteredItems.map(i => i.effective_price).filter(Boolean);
+  const kms = filteredItems.map(i => i.km).filter(v => v != null);
+  const avgP = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null;
+  const avgKm = kms.length ? Math.round(kms.reduce((a, b) => a + b, 0) / kms.length) : null;
+
+  document.getElementById("kpi-best").textContent = `${best}/100`;
+  document.getElementById("kpi-avg-price").textContent = fmtEur(avgP);
+  document.getElementById("kpi-avg-km").textContent = fmtKm(avgKm);
+  document.getElementById("kpi-and").textContent = String(filteredItems.filter(i => i._andalucia).length);
+  document.getElementById("kpi-eq").textContent = String(filteredItems.filter(i => i.has_camera || i.has_screen).length);
+}
+
+function renderCharts() {
+  renderScatterChart();
+  renderBarGroup("fuel-chart", filteredItems.map(i => `${i.fuel || "N/D"} (${i.dgt_label || "?"})`));
+  renderBarGroup("make-chart", filteredItems.map(i => i.make || "Otra"));
+}
+
+function renderBarGroup(elId, values) {
+  const el = document.getElementById(elId);
+  const counts = {};
+  values.forEach(v => { counts[v] = (counts[v] || 0) + 1; });
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const max = top.length ? top[0][1] : 1;
+  el.innerHTML = top.length ? top.map(([k, v]) => `
+    <div class="bar-row">
+      <span title="${esc(k)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(k)}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
+      <span style="text-align:right;color:var(--muted);">${v}</span>
+    </div>
+  `).join("") : `<div class="muted-sm">Sin datos</div>`;
+}
+
+function renderScatterChart() {
+  const wrap = document.getElementById("scatter-wrap");
+  const pts = filteredItems.filter(i => i.effective_price && i.km != null);
+  if (!pts.length) {
+    wrap.innerHTML = `<div class="muted-sm">No hay coches con precio y km para graficar con estos filtros.</div>`;
+    return;
+  }
+  const W = 640, H = 220, padL = 52, padR = 14, padT = 14, padB = 28;
+  const maxP = 17500, minP = 4000, maxK = 135000;
+  const xOf = km => padL + (Math.min(maxK, Math.max(0, km)) / maxK) * (W - padL - padR);
+  const yOf = p => padT + (1 - (Math.min(maxP, Math.max(minP, p)) - minP) / (maxP - minP)) * (H - padT - padB);
+
+  const zx = xOf(0), zy = yOf(15000), zw = xOf(100000) - zx, zh = yOf(minP) - zy;
+  const circles = pts.slice(0, 220).map(it => {
+    const cx = xOf(it.km).toFixed(1), cy = yOf(it.effective_price).toFixed(1);
+    const fill = it.is_exception ? "#f59e0b" : (it.score >= 74 ? "#22c55e" : "#38bdf8");
+    const r = it.score >= 74 ? 5.2 : 4.1;
+    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" fill-opacity="0.86" stroke="#080d1a" stroke-width="1" style="cursor:pointer" data-id="${it.id}"/>`;
+  }).join("");
+
+  wrap.innerHTML = `
+    <div id="scatter-tip" class="scatter-tooltip"></div>
+    <svg class="scatter-svg" viewBox="0 0 ${W} ${H}">
+      <rect x="${zx}" y="${zy}" width="${zw}" height="${zh}" fill="rgba(34,197,94,0.09)" stroke="rgba(34,197,94,0.35)" stroke-dasharray="4 3"/>
+      <line x1="${padL}" y1="${yOf(15000)}" x2="${W - padR}" y2="${yOf(15000)}" stroke="#334155" stroke-dasharray="3 3"/>
+      <line x1="${xOf(100000)}" y1="${padT}" x2="${xOf(100000)}" y2="${H - padB}" stroke="#334155" stroke-dasharray="3 3"/>
+      <text x="6" y="${yOf(15000) + 4}" fill="#94a3b8" font-size="10">15.000€</text>
+      <text x="6" y="${yOf(10000) + 4}" fill="#94a3b8" font-size="10">10.000€</text>
+      <text x="${xOf(50000) - 16}" y="${H - 8}" fill="#94a3b8" font-size="10">50k km</text>
+      <text x="${xOf(100000) - 18}" y="${H - 8}" fill="#94a3b8" font-size="10">100k km</text>
+      ${circles}
+    </svg>
+  `;
+
+  const tip = document.getElementById("scatter-tip");
+  wrap.querySelectorAll("circle").forEach(c => {
+    const id = Number(c.dataset.id);
+    const it = allItems.find(x => x.id === id);
+    if (!it) return;
+    c.addEventListener("mouseenter", e => {
+      tip.innerHTML = `<strong>${esc(it.title)}</strong><br/>🏆 ${it.score}/100 · ${fmtEur(it.effective_price)} · ${fmtKm(it.km)}<br/>📍 ${esc(it.province || "España")}`;
+      tip.style.display = "block";
+      const rect = wrap.getBoundingClientRect();
+      tip.style.left = Math.min(rect.width - 210, Math.max(8, e.clientX - rect.left + 10)) + "px";
+      tip.style.top = Math.max(4, e.clientY - rect.top - 55) + "px";
+    });
+    c.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+    c.addEventListener("click", () => openModal(id));
+  });
+}
+
+function renderMainView() {
+  const root = document.getElementById("listings-root");
+  if (currentTab === "compare") {
+    renderCompareView(root);
+    return;
+  }
+  if (!filteredItems.length) {
+    root.innerHTML = `<div class="empty">Ningún coche cumple todos los filtros actuales. Prueba a ampliar el presupuesto/km o pulsa <b>↺ Limpiar filtros</b>.</div>`;
+    return;
+  }
+  if (viewMode === "table") {
+    renderTableView(root);
+    return;
+  }
+  renderCardsView(root);
+}
+
+function renderCardsView(root) {
+  root.innerHTML = filteredItems.map((c, idx) => {
+    const st = effectiveStatus(c);
+    const note = effectiveNote(c);
+    const isFav = st === "favorite";
+    const isDisc = st === "discarded";
+    const isCmp = compareIds.has(c.id);
+    const scoreCls = c.score >= 76 ? "score-hi" : (c.score >= 60 ? "score-mid" : "score-lo");
+    const imgHtml = c.image_url ? `<img src="${esc(c.image_url)}" alt="${esc(c.title)}" loading="lazy"/>` : `<div class="no-img">🚗</div>`;
+    const eqText = (c.equipment_tags && c.equipment_tags.length)
+      ? c.equipment_tags.join(" · ")
+      : (c.equipment_status === "probable" ? "Equipo probable" : "Sin confirmar");
+    const eqCls = c.equipment_status === "confirmado" ? "badge-green" : (c.equipment_status === "probable" ? "badge-amber" : "");
+    const finSub = c.price_is_financed_only
+      ? `<div class="price-sub">⚠️ Solo financiado (est. ~${fmtEur(Math.round(c.effective_price * 1.12))})</div>`
+      : (c.price_financed && c.price_cash ? `<div class="price-sub">💵 Contado (financiado: ${fmtEur(c.price_financed)})</div>` : `<div class="price-sub">💵 Al contado</div>`);
+    const excBadge = c.is_exception ? `<span class="badge badge-amber">⭐ Excepción (${esc(c.exception_reason)})</span>` : "";
+    const dropBadge = c.price_drop_eur > 0 ? `<span class="badge badge-green">📉 Baja -${fmtEur(c.price_drop_eur)}</span>` : "";
+    const dgtBadge = c.dgt_label ? `<span class="badge">🏷 Etiqueta ${esc(c.dgt_label)}</span>` : "";
+    const alts = (c.alt_urls || []).map(a => `<a class="badge" href="${esc(a.url)}" target="_blank" rel="noopener">También en ${esc(a.source)}</a>`).join("");
+
+    const bd = c.score_breakdown || {};
+    const bdItems = [
+      ["Valor", bd.valor ?? 0, 25],
+      ["Km", bd.kilometraje ?? 0, 18],
+      ["Setenil/Málaga", bd.perfil_uso ?? 0, 22],
+      ["Equipo", bd.equipamiento ?? 0, 15],
+      ["Fiabilidad", bd.fiabilidad ?? 0, 12],
+      ["Zona", bd.ubicacion ?? 0, 8],
+    ].map(([lbl, val, max]) => `
+      <div class="bd-item">
+        <div class="bd-top"><span>${lbl}</span><strong>${val}/${max}</strong></div>
+        <div class="bd-bar"><div style="width:${Math.round((val / max) * 100)}%"></div></div>
+      </div>
+    `).join("");
+
+    const prosHtml = (c.pros && c.pros.length) ? `<div class="pros">✅ ${c.pros.map(esc).join(" · ")}</div>` : "";
+    const warnsHtml = (c.warnings && c.warnings.length) ? `<div class="warns">⚠️ ${c.warnings.map(esc).join(" · ")}</div>` : "";
+
+    return `
+      <article class="card ${c.is_exception ? 'is-exception' : ''}">
+        <div class="thumb" onclick="openModal(${c.id})">
+          ${imgHtml}
+          <span class="rank-badge ${idx < 3 ? 'rank-gold' : ''}">#${idx + 1}</span>
+          <span class="score-badge ${scoreCls}">${c.score} pts</span>
+        </div>
+        <div>
+          <div class="card-head">
+            <h3 class="card-title"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
+            <div class="price-box">
+              <div class="price-main">${fmtEur(c.effective_price)}</div>
+              ${finSub}
+            </div>
+          </div>
+          <div class="meta">
+            📅 ${c.year || "N/D"} · 🛣 ${fmtKm(c.km)} · ⛽ ${esc(c.fuel || "N/D")}${c.power_hp ? ` (${c.power_hp} CV)` : ""} · 📍 ${esc([c.city, c.province].filter(Boolean).join(", ") || "España")} · 🏢 ${esc(c.source)} (${esc(c.seller_type)})
+          </div>
+          <div class="badges">
+            <span class="badge ${eqCls}">📷 ${esc(eqText)}</span>
+            ${dgtBadge}${excBadge}${dropBadge}${alts}
+          </div>
+          <div class="breakdown-bars">${bdItems}</div>
+          ${prosHtml}${warnsHtml}
+          <div class="card-foot">
+            <div class="note-box">
+              <input class="input" id="note-${c.id}" value="${esc(note)}" placeholder="Nota personal (ej. llamado, consultar recall)..."/>
+              <button class="btn btn-sm" onclick="saveNote(${c.id})">Guardar</button>
+            </div>
+            <div class="actions">
+              <button class="btn btn-sm" onclick="openModal(${c.id})">🔍 Detalle y cuota</button>
+              <a class="btn btn-sm" href="${esc(c.url)}" target="_blank" rel="noopener">Abrir ↗</a>
+              <button class="btn btn-sm btn-cmp ${isCmp ? 'active' : ''}" onclick="toggleCompare(${c.id})">${isCmp ? '⚖️ Comparando' : '⚖️ Comparar'}</button>
+              <button class="btn btn-sm btn-fav ${isFav ? 'active' : ''}" onclick="setStatus(${c.id}, '${isFav ? 'active' : 'favorite'}')">${isFav ? '★ Favorito' : '☆ Favorito'}</button>
+              <button class="btn btn-sm btn-del" onclick="setStatus(${c.id}, '${isDisc ? 'active' : 'discarded'}')">${isDisc ? '↩ Restaurar' : '✕ Descartar'}</button>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+}
+
+function renderTableView(root) {
+  root.innerHTML = `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>#</th><th>Pts</th><th>Vehículo</th><th>Precio contado</th><th>Km</th><th>Año</th>
+            <th>Motor / DGT</th><th>Equipo</th><th>Ubicación</th><th>Fuente</th><th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filteredItems.map((c, idx) => {
+            const st = effectiveStatus(c);
+            const isFav = st === "favorite";
+            const isCmp = compareIds.has(c.id);
+            return `
+              <tr>
+                <td><strong>#${idx + 1}</strong></td>
+                <td><span class="pill ${c.score >= 76 ? 'ok' : ''}">${c.score}</span></td>
+                <td><a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#f8fafc;font-weight:600;text-decoration:none;">${esc(c.title)}</a>${c.is_exception ? ' <span class="badge badge-amber">⭐</span>' : ''}</td>
+                <td><strong>${fmtEur(c.effective_price)}</strong>${c.price_is_financed_only ? '<br/><span class="muted-sm">⚠️ financiado</span>' : ''}</td>
+                <td>${fmtKm(c.km)}</td>
+                <td>${c.year || "N/D"}</td>
+                <td>${esc(c.fuel || "-")} ${c.power_hp ? c.power_hp + "CV" : ""} · ${esc(c.dgt_label || "-")}</td>
+                <td>${esc((c.equipment_tags || []).join(", ") || c.equipment_status)}</td>
+                <td>${esc(c.province || c.city || "España")}</td>
+                <td>${esc(c.source)}</td>
+                <td style="white-space:nowrap;">
+                  <button class="btn btn-sm" onclick="openModal(${c.id})">🔍</button>
+                  <button class="btn btn-sm btn-cmp ${isCmp ? 'active' : ''}" onclick="toggleCompare(${c.id})">⚖️</button>
+                  <button class="btn btn-sm btn-fav ${isFav ? 'active' : ''}" onclick="setStatus(${c.id}, '${isFav ? 'active' : 'favorite'}')">★</button>
+                  <button class="btn btn-sm btn-del" onclick="setStatus(${c.id}, '${st === 'discarded' ? 'active' : 'discarded'}')">✕</button>
+                </td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderCompareView(root) {
+  if (!filteredItems.length) {
+    root.innerHTML = `<div class="empty">Pulsa <b>⚖️ Comparar</b> en 2 a 4 coches del ranking para verlos lado a lado aquí.</div>`;
+    return;
+  }
+  const cols = filteredItems.slice(0, 4);
+  const rows = [
+    ["Vehículo", c => `<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#38bdf8;font-weight:700;">${esc(c.title)}</a>`],
+    ["Puntuación", c => `<strong>🏆 ${c.score}/100</strong>`],
+    ["Precio Contado", c => `<strong>${fmtEur(c.effective_price)}</strong>` + (c.price_financed ? ` (financiado: ${fmtEur(c.price_financed)})` : "")],
+    ["Kilómetros", c => fmtKm(c.km)],
+    ["Año", c => c.year || "N/D"],
+    ["Motor / CV / DGT", c => `${esc(c.fuel || "-")} · ${c.power_hp || "?"} CV · Etiqueta ${esc(c.dgt_label || "?")}`],
+    ["Ubicación", c => `${esc([c.city, c.province].filter(Boolean).join(", ") || "España")} (${c.score_breakdown?.ubicacion || 0}/8 pts)`],
+    ["Equipamiento", c => esc((c.equipment_tags || []).join(", ") || c.equipment_status)],
+    ["Pros", c => `<span style="color:#86efac;">${(c.pros || []).map(esc).join("<br/>") || "-"}</span>`],
+    ["Alertas / Letra pequeña", c => `<span style="color:#fde047;">${(c.warnings || []).map(esc).join("<br/>") || "Sin alertas"}</span>`],
+    ["Acción", c => `<button class="btn btn-sm" onclick="toggleCompare(${c.id})">Quitar</button> <button class="btn btn-sm" onclick="openModal(${c.id})">🔍 Detalle</button>`],
+  ];
+  root.innerHTML = `
+    <div class="compare-grid">
+      <table class="compare-table">
+        ${rows.map(([label, fn]) => `<tr><th>${label}</th>${cols.map(c => `<td>${fn(c)}</td>`).join("")}</tr>`).join("")}
+      </table>
+    </div>
+  `;
+}
+
+function calcLoan(principal, taePct, months, feePct = 0) {
+  const P = Math.max(0, principal) * (1 + feePct / 100);
+  const r = (taePct / 100) / 12;
+  if (r <= 0) return { monthly: P / months, total: P };
+  const monthly = (P * r) / (1 - Math.pow(1 + r, -months));
+  return { monthly, total: monthly * months };
+}
+
+function updateModalCalc(cashPrice, finPrice) {
+  const months = Number(document.getElementById("calc-months").value) || 48;
+  const entry = Number(document.getElementById("calc-entry").value) || 0;
+  const taePers = Number(document.getElementById("calc-tae-p").value) || 6.9;
+  const taeDeal = Number(document.getElementById("calc-tae-d").value) || 11.5;
+
+  const p1 = calcLoan(Math.max(0, cashPrice - entry), taePers, months, 0);
+  const p2 = calcLoan(Math.max(0, finPrice - entry), taeDeal, months, 3.0);
+  const saving = Math.round((entry + p2.total) - (entry + p1.total));
+
+  document.getElementById("calc-out").innerHTML = `
+    <div class="calc-card">
+      <div class="stat-label">Tu Préstamo Personal (${taePers}% TAE)</div>
+      <div class="stat-value" style="color:#86efac;">${Math.round(p1.monthly)} €/mes</div>
+      <div class="muted-sm">Total pagado: ${fmtEur(Math.round(entry + p1.total))}</div>
+    </div>
+    <div class="calc-card">
+      <div class="stat-label">Financiación Concesionario (${taeDeal}% + 3%)</div>
+      <div class="stat-value" style="color:#fde047;">${Math.round(p2.monthly)} €/mes</div>
+      <div class="muted-sm">Total pagado: ${fmtEur(Math.round(entry + p2.total))}</div>
+    </div>
+    <div class="calc-card">
+      <div class="stat-label">Ahorro Real Al Contado</div>
+      <div class="stat-value" style="color:${saving >= 0 ? '#22c55e' : '#38bdf8'};">${saving >= 0 ? '+' : ''}${fmtEur(saving)}</div>
+      <div class="muted-sm">Ahorro neto al final del préstamo</div>
+    </div>
+  `;
+}
+
+function openModal(id) {
+  const c = allItems.find(x => x.id === id);
+  if (!c) return;
+  const cashBase = c.price_cash || c.effective_price || 14000;
+  const finBase = c.price_financed || Math.round(cashBase * 0.91);
+  const histHtml = (c.price_history || []).length
+    ? (c.price_history || []).map(h => `<span class="badge">${fmtEur(h.price)} (${relativeTime(h.seen_at)})</span>`).join(" ")
+    : `<span class="muted-sm">Sin cambios registrados todavía</span>`;
+
+  document.getElementById("modal-body").innerHTML = `
+    <h2 style="margin:0 36px 8px 0;">${esc(c.title)}</h2>
+    <div class="badges">
+      <span class="badge badge-green">🏆 ${c.score}/100</span>
+      <span class="badge">💶 ${fmtEur(c.effective_price)}</span>
+      <span class="badge">🛣 ${fmtKm(c.km)}</span>
+      <span class="badge">📅 ${c.year || "N/D"}</span>
+      <span class="badge">⛽ ${esc(c.fuel || "-")} ${c.power_hp ? c.power_hp + " CV" : ""}</span>
+      <span class="badge">🏷 Etiqueta ${esc(c.dgt_label || "?")}</span>
+      <span class="badge">📍 ${esc([c.city, c.province].filter(Boolean).join(", ") || "España")}</span>
+      <span class="badge">🏢 ${esc(c.source)}</span>
+    </div>
+    ${c.image_url ? `<img src="${esc(c.image_url)}" alt="${esc(c.title)}" style="width:100%;max-height:280px;object-fit:cover;border-radius:10px;margin:8px 0;"/>` : ""}
+    ${(c.pros || []).length ? `<div class="pros">✅ ${(c.pros || []).map(esc).join(" · ")}</div>` : ""}
+    ${(c.warnings || []).length ? `<div class="warns">⚠️ ${(c.warnings || []).map(esc).join(" · ")}</div>` : ""}
+    <p style="font-size:0.86rem;color:#cbd5e1;white-space:pre-line;">${esc(c.description || "Sin descripción adicional en portada. Pulsa el enlace original para ver la ficha completa.")}</p>
+    <div style="margin:8px 0;"><strong>Historial de precios:</strong> ${histHtml}</div>
+
+    <div class="calc-box">
+      <strong>🧮 Calculadora: Al Contado + Préstamo Personal vs Financiación Concesionario</strong>
+      <div class="calc-grid">
+        <label class="slider-box"><span>Entrada (€)</span><input class="input" id="calc-entry" type="number" value="3000" min="0" step="500"/></label>
+        <label class="slider-box"><span>Plazo (meses)</span><input class="input" id="calc-months" type="number" value="48" min="12" max="96" step="12"/></label>
+        <label class="slider-box"><span>TAE Personal (%)</span><input class="input" id="calc-tae-p" type="number" value="6.9" step="0.1"/></label>
+        <label class="slider-box"><span>TAE Concesionario (%)</span><input class="input" id="calc-tae-d" type="number" value="11.5" step="0.1"/></label>
+      </div>
+      <div id="calc-out" class="calc-result"></div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+      <a class="btn btn-primary" href="${esc(c.url)}" target="_blank" rel="noopener">Abrir anuncio original ↗</a>
+      <button class="btn" onclick="toggleCompare(${c.id}); openModal(${c.id});">${compareIds.has(c.id) ? '⚖️ Quitar de comparador' : '⚖️ Añadir a comparador'}</button>
+    </div>
+  `;
+
+  ["calc-entry", "calc-months", "calc-tae-p", "calc-tae-d"].forEach(inp => {
+    document.getElementById(inp).addEventListener("input", () => updateModalCalc(cashBase, finBase));
+  });
+  updateModalCalc(cashBase, finBase);
+  document.getElementById("detail-modal").classList.remove("hidden");
+}
+
+function closeModal() {
+  document.getElementById("detail-modal").classList.add("hidden");
+}
+
+function toggleCompare(id) {
+  if (compareIds.has(id)) {
+    compareIds.delete(id);
+  } else {
+    if (compareIds.size >= 4) {
+      alert("Puedes comparar hasta 4 coches a la vez. Quita uno primero.");
+      return;
+    }
+    compareIds.add(id);
+  }
+  saveLocalPrefs();
+  applyFiltersAndRender();
+}
+
+async function setStatus(id, status) {
+  if (MODE === "local") {
+    await fetch(`/api/listings/${id}/status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    const it = allItems.find(x => x.id === id);
+    if (it) it.user_status = status;
+  } else {
+    userPrefs.statuses[id] = status;
+    saveLocalPrefs();
+  }
+  applyFiltersAndRender();
+}
+
+async function saveNote(id) {
+  const note = document.getElementById(`note-${id}`).value;
+  if (MODE === "local") {
+    await fetch(`/api/listings/${id}/note`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note }),
+    });
+    const it = allItems.find(x => x.id === id);
+    if (it) it.user_note = note;
+  } else {
+    userPrefs.notes[id] = note;
+    saveLocalPrefs();
+  }
+}
+
+async function triggerScan() {
+  if (MODE !== "local") return;
+  await fetch("/api/scan", { method: "POST" });
+  await loadAllData();
+}
+
+async function testTelegram() {
+  const r = await fetch("/api/telegram/test", { method: "POST" });
+  const d = await r.json();
+  alert(d.ok ? "✅ Mensaje de prueba enviado a tu Telegram." : "❌ " + (d.error || "No se pudo enviar."));
+}
+
+async function addWatchlistUrl() {
+  const input = document.getElementById("w-url");
+  const msg = document.getElementById("w-msg");
+  const url = input.value.trim();
+  if (!url) return;
+  msg.textContent = "Analizando enlace...";
+  const r = await fetch("/api/watchlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  const d = await r.json();
+  if (d.analyzed) {
+    msg.textContent = `✅ Añadido: ${d.item.title} (${d.item.score}/100)`;
+    input.value = "";
+    await loadAllData();
+  } else {
+    msg.textContent = d.error || "Guardado para próximos escaneos.";
+  }
+}
+
+function toggleCharts() {
+  chartsVisible = !chartsVisible;
+  document.getElementById("charts-panel").classList.toggle("hidden", !chartsVisible);
+  if (chartsVisible) renderCharts();
+}
+
+function setViewMode(mode) {
+  viewMode = mode;
+  document.getElementById("btn-view-cards").classList.toggle("btn-active", mode === "cards");
+  document.getElementById("btn-view-table").classList.toggle("btn-active", mode === "table");
+  renderMainView();
+}
+
+function resetFilters() {
+  document.getElementById("f-q").value = "";
+  document.getElementById("r-price").value = 17000;
+  document.getElementById("r-km").value = 130000;
+  document.getElementById("r-year").value = 2014;
+  document.getElementById("r-score").value = 0;
+  ["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller"].forEach(id => {
+    document.getElementById(id).value = "";
+  });
+  ["f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
+    document.getElementById(id).checked = false;
+  });
+  document.getElementById("f-sort").value = "score";
+  renderHeaderAndSources();
+  applyFiltersAndRender();
+}
+
+function exportUserPrefs() {
+  const blob = new Blob([JSON.stringify(userPrefs, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "bot_coche_favoritos.json";
+  a.click();
+}
+
+function importUserPrefs(ev) {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || "{}"));
+      userPrefs = { statuses: parsed.statuses || {}, notes: parsed.notes || {}, compare: parsed.compare || [] };
+      compareIds = new Set(userPrefs.compare);
+      saveLocalPrefs();
+      applyFiltersAndRender();
+    } catch (_) {
+      alert("Archivo JSON no válido.");
+    }
+  };
+  reader.readAsText(file);
+}
+
+document.querySelectorAll("#tabs .tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#tabs .tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentTab = btn.dataset.tab;
+    applyFiltersAndRender();
+  });
+});
+
+["r-price", "r-km", "r-year", "r-score"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyFiltersAndRender);
+});
+
+["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller", "f-sort",
+ "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
+  document.getElementById(id).addEventListener("change", () => {
+    if (id === "f-source") renderHeaderAndSources();
+    applyFiltersAndRender();
+  });
+});
+
+document.getElementById("f-q").addEventListener("input", () => {
+  clearTimeout(window._qTimer);
+  window._qTimer = setTimeout(applyFiltersAndRender, 150);
+});
+
+setViewMode("cards");
+loadAllData();
+if (MODE === "local") {
+  setInterval(loadAllData, 45000);
+}

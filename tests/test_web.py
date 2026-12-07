@@ -1,10 +1,12 @@
-"""Tests de endpoints del dashboard Starlette."""
+"""Tests de endpoints del dashboard Starlette y exportacion estatica."""
 
+import json
 from starlette.testclient import TestClient
 
 from bot_coche.config import Settings
 from bot_coche.database import Database
 from bot_coche.models import RawListing
+from bot_coche.runner import export_static_ranking
 from bot_coche.scoring import score_listing
 from bot_coche.web.app import create_app
 
@@ -56,6 +58,39 @@ def test_dashboard_routes(tmp_path, monkeypatch):
     r_st = client.get("/api/status")
     assert r_st.status_code == 200
     assert r_st.json()["stats"]["favorites_count"] == 1
+
+    # Verificar /api/export incluyendo excepciones y price_history
+    exc_raw = RawListing(
+        source="coches_com",
+        external_id="cc-exc",
+        url="https://www.coches.com/exc",
+        title="Mazda CX-3 2.0 Skyactiv-G Auto",
+        make="Mazda",
+        model="CX-3",
+        year=2021,
+        km=108000,
+        effective_price=15600,
+        price_cash=15600,
+        fuel="Gasolina",
+        power_hp=121,
+        province="Málaga",
+    )
+    db.upsert_listing(score_listing(exc_raw, cfg))
+
+    r_exp = client.get("/api/export")
+    assert r_exp.status_code == 200
+    exp_data = r_exp.json()
+    assert len(exp_data["items"]) == 2
+    assert "price_history" in exp_data["items"][0]
+
+    # Verificar export_static_ranking -> docs/index.html, data.json, styles.css, app.js
+    export_static_ranking(db, cfg)
+    assert (cfg.docs_dir / "index.html").exists()
+    assert (cfg.docs_dir / "styles.css").exists()
+    assert (cfg.docs_dir / "app.js").exists()
+    data_json = json.loads((cfg.docs_dir / "data.json").read_text(encoding="utf-8"))
+    assert len(data_json["items"]) == 2
+    assert any(it["is_exception"] for it in data_json["items"])
 
     # Verificar POST /api/watchlist con mock de red y ruta temporal
     import bot_coche.scrapers.custom_watchlist as cw
