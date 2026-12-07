@@ -1,0 +1,97 @@
+"""Tests de endpoints del dashboard Starlette."""
+
+from starlette.testclient import TestClient
+
+from bot_coche.config import Settings
+from bot_coche.database import Database
+from bot_coche.models import RawListing
+from bot_coche.scoring import score_listing
+from bot_coche.web.app import create_app
+
+
+def test_dashboard_routes(tmp_path, monkeypatch):
+    cfg = Settings(db_path=tmp_path / "web.db", docs_dir=tmp_path / "docs")
+    db = Database(cfg.db_path)
+    raw = RawListing(
+        source="autoscout24",
+        external_id="as-1",
+        url="https://www.autoscout24.es/anuncios/test",
+        title="Suzuki Swift 1.2 Dualjet GLX Auto",
+        make="Suzuki",
+        model="Swift",
+        year=2021,
+        km=31000,
+        effective_price=13400,
+        price_cash=13400,
+        fuel="Híbrido",
+        power_hp=83,
+        province="Cádiz",
+        has_camera=True,
+        has_screen=True,
+    )
+    lid, _, _ = db.upsert_listing(score_listing(raw, cfg))
+
+    app = create_app(cfg, with_scheduler=False)
+    client = TestClient(app)
+
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert "bot_coche" in r_home.text
+
+    r_list = client.get("/api/listings?tab=ranking")
+    assert r_list.status_code == 200
+    data = r_list.json()
+    assert len(data["items"]) == 1
+    assert data["items"][0]["id"] == lid
+
+    r_status = client.post(f"/api/listings/{lid}/status", json={"status": "favorite"})
+    assert r_status.status_code == 200
+    r_note = client.post(f"/api/listings/{lid}/note", json={"note": "Cerca de Setenil"})
+    assert r_note.status_code == 200
+
+    r_fav = client.get("/api/listings?tab=favorites")
+    assert len(r_fav.json()["items"]) == 1
+    assert r_fav.json()["items"][0]["user_note"] == "Cerca de Setenil"
+
+    r_st = client.get("/api/status")
+    assert r_st.status_code == 200
+    assert r_st.json()["stats"]["favorites_count"] == 1
+
+    # Verificar POST /api/watchlist con mock de red y ruta temporal
+    import bot_coche.scrapers.custom_watchlist as cw
+    import bot_coche.web.app as web_app
+
+    monkeypatch.setattr(cw, "DEFAULT_WATCHLIST_PATH", tmp_path / "watchlist.json")
+    monkeypatch.setattr(
+        web_app,
+        "fetch_single_url",
+        lambda u: RawListing(
+            source="watchlist",
+            external_id="w-1",
+            url=u,
+            title="MG 3 1.5Hybrid+ 195cv Acabado LUXURY",
+            make="MG",
+            model="3",
+            year=2024,
+            km=19000,
+            price_listed=14990,
+            price_cash=14990,
+            effective_price=14990,
+            fuel="Híbrido",
+            power_hp=195,
+            has_camera=True,
+            has_screen=True,
+            description="EL PRECIO ANUNCIADO NO ESTÁ VINCULADO A NINGUNA OBLIGACIÓN DE FINANCIACIÓN",
+        ),
+    )
+    r_wl = client.post("/api/watchlist", json={"url": "https://www.mpautomocion.com/autos/mg-3-test/"})
+    assert r_wl.status_code == 200
+    assert r_wl.json()["analyzed"] is True
+    assert r_wl.json()["item"]["price_cash"] == 14990
+
+    # Verificar arranque con lifespan + scheduler
+    app_sched = create_app(cfg, with_scheduler=True)
+    with TestClient(app_sched) as c_sched:
+        r_sched = c_sched.get("/api/status")
+        assert r_sched.status_code == 200
+        assert r_sched.json()["next_run_at"] is not None

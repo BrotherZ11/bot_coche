@@ -1,0 +1,120 @@
+"""Tests para helpers de parsing, precios financiados, equipamiento y provincias."""
+
+from bot_coche.scrapers.base import (
+    detect_equipment,
+    extract_cash_and_financed_prices,
+    has_no_financing_obligation,
+    infer_dgt_label,
+    is_explicitly_automatic_text,
+    looks_like_financed_price,
+    normalize_province,
+    parse_hp,
+    parse_km,
+    parse_price,
+    parse_price_strict_eur,
+    parse_year,
+)
+
+
+def test_parse_price_km_year_hp():
+    assert parse_price("14.537 €") == 14537
+    assert parse_price("14.990,00 €") == 14990
+    assert parse_price("Teléfono: 93 501 93 45 €14.990,00") == 14990
+    assert parse_km("83.331 km") == 83331
+    assert parse_year("03/2021") == 2021
+    assert parse_hp("96 kW (130 CV)") == 130
+    assert parse_hp("82 kW") == 111
+
+
+def test_extract_cash_and_financed_prices():
+    desc = "Precio oferta financiado: 13.500€ Precio al contado: 15.200€"
+    cash, fin, eff, fin_only = extract_cash_and_financed_prices(desc, 13500)
+    assert cash == 15200
+    assert fin == 13500
+    assert eff == 15200
+    assert fin_only is False
+
+    desc_fin_only = "Oferta sujeta a financiación 100%: 14.400 €"
+    cash2, fin2, eff2, fin_only2 = extract_cash_and_financed_prices(desc_fin_only, 14400)
+    assert cash2 is None
+    assert fin2 == 14400
+    assert eff2 == 14400
+    assert fin_only2 is True
+
+    # Texto real de Flexicar con "Precio alternativo oferta de financiación"
+    desc_flex = "Precio al contado: 15.990€ Precio alternativo oferta de financiación: 12.990€ financiando el 100%"
+    cash3, fin3, eff3, fin_only3 = extract_cash_and_financed_prices(desc_flex, 12990)
+    assert cash3 == 15990
+    assert fin3 == 12990
+    assert eff3 == 15990
+    assert fin_only3 is False
+
+    # Texto real de MP Automocion sin obligacion de financiar
+    desc_mp = "€14.990,00 EL PRECIO ANUNCIADO NO ESTÁ VINCULADO A NINGUNA OBLIGACIÓN DE FINANCIACIÓN!!!"
+    assert has_no_financing_obligation(desc_mp) is True
+    cash4, fin4, eff4, fin_only4 = extract_cash_and_financed_prices(desc_mp, 14990)
+    assert cash4 == 14990
+    assert fin4 is None
+    assert eff4 == 14990
+    assert fin_only4 is False
+
+    assert looks_like_financed_price(14864, "OCASIONPLUS MALAGA", "") is True
+    assert looks_like_financed_price(14990, "MP Automoción", desc_mp) is False
+
+    # Separador pipe | en Autocasion y MalagaOcasion + strict EUR
+    ac_text = "AUTOS MOLIERE | VOLKSWAGEN T-Roc DSG7 110KW | Al contado | 24.890 € | Financiado | 22.627 € | 86.946 km"
+    c_ac, f_ac, eff_ac, fo_ac = extract_cash_and_financed_prices(ac_text, None)
+    assert c_ac == 24890
+    assert f_ac == 22627
+    assert eff_ac == 24890
+    assert fo_ac is False
+
+    mo_text = "Skoda Fabia 1.0 TSI | 8.900 km | 95 CV | Manual | 2025 | Precio al contado | 17.900 € | 17.900 € | Precio financiado"
+    c_mo, f_mo, eff_mo, fo_mo = extract_cash_and_financed_prices(mo_text, None)
+    assert c_mo == 17900
+    assert f_mo == 17900
+    assert eff_mo == 17900
+    assert parse_price_strict_eur("8.900 km DSG7 110KW") is None
+    assert parse_price_strict_eur("Al contado 24.890 €") == 24890
+
+    # Evitar falsos positivos de "automatico" en coches manuales
+    assert is_explicitly_automatic_text("Renault Kadjar 1.5DCI 6 velocidades Encendido automático de faros Climatizador automático") is False
+    assert is_explicitly_automatic_text("Toyota Auris 1.8Hybrid Automático e-CVT Encendido automático") is True
+
+    # AutoScout24 con precio sospechoso financiado sin texto al contado
+    from bot_coche.scrapers.autoscout24 import _parse_as24_listing
+
+    as_item = {
+        "id": "as-fin-1",
+        "url": "/anuncios/arona-test",
+        "vehicle": {"make": "SEAT", "model": "Arona", "modelVersionInput": "1.0 TSI DSG", "transmission": "Automático", "fuel": "Gasolina"},
+        "price": {"priceRaw": 14864, "isConditionalPrice": False},
+        "vehicleDetails": [{"iconName": "mileage_odometer", "data": "55.614 km"}, {"iconName": "calendar", "data": "2025"}],
+        "location": {"city": "Valencia", "zip": "46001"},
+        "seller": {"type": "Dealer", "companyName": "OCASIONPLUS VALENCIA"},
+    }
+    parsed_as = _parse_as24_listing(as_item)
+    assert parsed_as is not None
+    assert parsed_as.price_is_financed_only is True
+    assert parsed_as.price_cash is None
+
+
+def test_detect_equipment():
+    cam, scr, sen, tags = detect_equipment(
+        "Toyota Yaris con cámara de visión trasera, pantalla táctil CarPlay y sensores de aparcamiento"
+    )
+    assert cam is True
+    assert scr is True
+    assert sen is True
+    assert "Cámara" in tags
+    assert "CarPlay" in tags
+    assert "Sensores" in tags
+
+
+def test_normalize_province_and_dgt():
+    assert normalize_province(city="Setenil de las Bodegas") == "Cádiz"
+    assert normalize_province(city="Ronda") == "Málaga"
+    assert normalize_province(zip_code="29004") == "Málaga"
+    assert infer_dgt_label("Híbrido", 2020) == "ECO"
+    assert infer_dgt_label("Eléctrico", 2021) == "0"
+    assert infer_dgt_label("Diésel", 2018) == "C"

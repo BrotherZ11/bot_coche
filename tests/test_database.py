@@ -1,0 +1,133 @@
+"""Tests de persistencia SQLite, deduplicacion multiplataforma e historial de precios."""
+
+from bot_coche.config import Settings
+from bot_coche.database import Database
+from bot_coche.models import RawListing
+from bot_coche.scoring import score_listing
+
+
+def test_dedup_and_price_drop(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "test.db")
+
+    r1 = RawListing(
+        source="wallapop",
+        external_id="wp-1",
+        url="https://es.wallapop.com/item/1",
+        title="Hyundai Kona 1.6 GDi HEV",
+        make="Hyundai",
+        model="Kona",
+        year=2021,
+        km=48500,
+        effective_price=14900,
+        price_cash=14900,
+        fuel="Híbrido",
+        power_hp=141,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc1 = score_listing(r1, s)
+    lid1, is_new1, drop1 = db.upsert_listing(sc1)
+    assert is_new1 is True
+    assert drop1 == 0
+
+    # Mismo coche publicado en coches.com con precio rebajado 600 EUR
+    r2 = RawListing(
+        source="coches_com",
+        external_id="cc-99",
+        url="https://www.coches.com/item/99",
+        title="Hyundai Kona 1.6 GDi HEV DCT",
+        make="Hyundai",
+        model="Kona",
+        year=2021,
+        km=48600,
+        effective_price=14300,
+        price_cash=14300,
+        fuel="Híbrido",
+        power_hp=141,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc2 = score_listing(r2, s)
+    lid2, is_new2, drop2 = db.upsert_listing(sc2)
+    assert lid2 == lid1
+    assert is_new2 is False
+    assert drop2 == 600
+
+    row = db.get_listing_by_id(lid1)
+    assert row is not None
+    assert row["price_drop_eur"] == 600
+    assert any(a["source"] == "coches_com" for a in row["alt_urls"])
+
+    # Favoritos y notas
+    assert db.set_user_status(lid1, "favorite") is True
+    assert db.set_user_note(lid1, "Llamar mañana") is True
+    favs = db.get_listings(tab="favorites")
+    assert len(favs) == 1
+    assert favs[0]["user_note"] == "Llamar mañana"
+
+
+def test_cash_price_not_overwritten_by_financed_duplicate(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "cash_shield.db")
+
+    # 1. Wallapop trae contado confirmado 15.990 EUR (excepcion) y financiado 12.990 EUR
+    r_cash = RawListing(
+        source="wallapop",
+        external_id="wp-10",
+        url="https://es.wallapop.com/item/10",
+        title="Skoda Scala 1.0 TSI DSG",
+        make="Skoda",
+        model="Scala",
+        year=2022,
+        km=74148,
+        price_listed=12990,
+        price_cash=15990,
+        price_financed=12990,
+        effective_price=15990,
+        price_is_financed_only=False,
+        fuel="Gasolina",
+        power_hp=110,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc_cash = score_listing(r_cash, s)
+    assert sc_cash is not None
+    lid1, is_new1, _ = db.upsert_listing(sc_cash)
+    assert is_new1 is True
+
+    # 2. AutoScout24 trae el mismo coche pero solo con precio financiado 12.990 EUR
+    r_fin = RawListing(
+        source="autoscout24",
+        external_id="as-10",
+        url="https://www.autoscout24.es/anuncios/10",
+        title="Skoda Scala 1.0 TSI DSG",
+        make="Skoda",
+        model="Scala",
+        year=2022,
+        km=74148,
+        price_listed=12990,
+        price_cash=None,
+        price_financed=12990,
+        effective_price=12990,
+        price_is_financed_only=True,
+        fuel="Gasolina",
+        power_hp=110,
+        province="Madrid",
+    )
+    sc_fin = score_listing(r_fin, s)
+    assert sc_fin is not None
+    lid2, is_new2, drop2 = db.upsert_listing(sc_fin)
+    assert lid2 == lid1
+    assert is_new2 is False
+    assert drop2 == 0
+
+    row = db.get_listing_by_id(lid1)
+    assert row is not None
+    assert row["effective_price"] == 15990
+    assert row["price_cash"] == 15990
+    assert row["price_is_financed_only"] is False
+    assert row["price_drop_eur"] == 0

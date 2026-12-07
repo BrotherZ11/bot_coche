@@ -1,0 +1,554 @@
+"""Persistencia SQLite, deduplicacion multiplataforma e historial de precios."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import unicodedata
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .models import RawListing, ScoredListing
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def compute_fingerprint(raw: RawListing) -> str:
+    """Genera huella para detectar el mismo vehiculo publicado en varias webs."""
+    make = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.make).lower())
+    model = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.model).lower())
+    if not make or not model:
+        tokens = re.findall(r"[a-z0-9]+", _strip_accents(raw.title).lower())
+        make = make or (tokens[0] if tokens else "unknown")
+        model = model or (tokens[1] if len(tokens) > 1 else "car")
+
+    year = str(raw.year or 0)
+    if raw.km is not None:
+        km_bucket = str((raw.km // 1000) * 1000)
+        return f"{make}|{model}|{year}|{km_bucket}"
+    prov = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.province or raw.city).lower())[:12]
+    return f"{make}|{model}|{year}|na|{prov}"
+
+
+class Database:
+    """Capa de acceso SQLite en modo WAL."""
+
+    def __init__(self, db_path: Path | str):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_schema()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS listings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    alt_urls_json TEXT NOT NULL DEFAULT '[]',
+                    title TEXT NOT NULL,
+                    make TEXT DEFAULT '',
+                    model TEXT DEFAULT '',
+                    version TEXT DEFAULT '',
+                    year INTEGER,
+                    km INTEGER,
+                    price_listed INTEGER,
+                    price_cash INTEGER,
+                    price_financed INTEGER,
+                    effective_price INTEGER,
+                    price_is_financed_only INTEGER NOT NULL DEFAULT 0,
+                    initial_price INTEGER,
+                    price_drop_eur INTEGER NOT NULL DEFAULT 0,
+                    transmission TEXT DEFAULT '',
+                    fuel TEXT DEFAULT '',
+                    power_hp INTEGER,
+                    dgt_label TEXT DEFAULT '',
+                    city TEXT DEFAULT '',
+                    province TEXT DEFAULT '',
+                    region TEXT DEFAULT '',
+                    seller_type TEXT DEFAULT '',
+                    seller_name TEXT DEFAULT '',
+                    image_url TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
+                    has_camera INTEGER NOT NULL DEFAULT 0,
+                    has_screen INTEGER NOT NULL DEFAULT 0,
+                    has_sensors INTEGER NOT NULL DEFAULT 0,
+                    equipment_status TEXT DEFAULT 'sin_confirmar',
+                    equipment_tags_json TEXT NOT NULL DEFAULT '[]',
+                    is_super_deal INTEGER NOT NULL DEFAULT 0,
+                    price_evaluation INTEGER,
+                    score INTEGER NOT NULL DEFAULT 0,
+                    score_breakdown_json TEXT NOT NULL DEFAULT '{}',
+                    pros_json TEXT NOT NULL DEFAULT '[]',
+                    warnings_json TEXT NOT NULL DEFAULT '[]',
+                    is_exception INTEGER NOT NULL DEFAULT 0,
+                    exception_reason TEXT DEFAULT '',
+                    exception_worthy INTEGER NOT NULL DEFAULT 0,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    notified_at TEXT,
+                    last_notified_price INTEGER,
+                    user_status TEXT NOT NULL DEFAULT 'active',
+                    user_note TEXT NOT NULL DEFAULT '',
+                    raw_json TEXT NOT NULL DEFAULT '{}',
+                    UNIQUE(source, external_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_listings_fingerprint ON listings(fingerprint);
+                CREATE INDEX IF NOT EXISTS idx_listings_score ON listings(score DESC);
+                CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(user_status);
+
+                CREATE TABLE IF NOT EXISTS price_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    listing_id INTEGER NOT NULL,
+                    price INTEGER NOT NULL,
+                    seen_at TEXT NOT NULL,
+                    FOREIGN KEY(listing_id) REFERENCES listings(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS source_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    found_count INTEGER NOT NULL DEFAULT 0,
+                    new_count INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT DEFAULT ''
+                );
+                """
+            )
+
+    def count_listings(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM listings").fetchone()
+            return int(row["c"]) if row else 0
+
+    def upsert_listing(self, scored: ScoredListing) -> tuple[int, bool, int]:
+        """Inserta o actualiza anuncio. Retorna (listing_id, is_new, price_drop_delta)."""
+        raw = scored.raw
+        now = utc_now_iso()
+        fp = compute_fingerprint(raw)
+        price = raw.effective_price or raw.price_listed
+
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM listings WHERE source = ? AND external_id = ?",
+                (raw.source, raw.external_id),
+            ).fetchone()
+
+            if existing is None and raw.make and raw.model and raw.year:
+                existing = conn.execute(
+                    "SELECT * FROM listings WHERE fingerprint = ? LIMIT 1",
+                    (fp,),
+                ).fetchone()
+
+            if existing is None:
+                cur = conn.execute(
+                    """
+                    INSERT INTO listings (
+                        source, external_id, fingerprint, url, alt_urls_json,
+                        title, make, model, version, year, km,
+                        price_listed, price_cash, price_financed, effective_price, price_is_financed_only,
+                        initial_price, price_drop_eur,
+                        transmission, fuel, power_hp, dgt_label,
+                        city, province, region, seller_type, seller_name,
+                        image_url, description,
+                        has_camera, has_screen, has_sensors, equipment_status, equipment_tags_json,
+                        is_super_deal, price_evaluation,
+                        score, score_breakdown_json, pros_json, warnings_json,
+                        is_exception, exception_reason, exception_worthy,
+                        first_seen_at, last_seen_at, raw_json
+                    ) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        raw.source,
+                        raw.external_id,
+                        fp,
+                        raw.url,
+                        raw.title,
+                        raw.make,
+                        raw.model,
+                        raw.version,
+                        raw.year,
+                        raw.km,
+                        raw.price_listed,
+                        raw.price_cash,
+                        raw.price_financed,
+                        price,
+                        1 if raw.price_is_financed_only else 0,
+                        price,
+                        raw.transmission,
+                        raw.fuel,
+                        raw.power_hp,
+                        raw.dgt_label,
+                        raw.city,
+                        raw.province,
+                        raw.region,
+                        raw.seller_type,
+                        raw.seller_name,
+                        raw.image_url,
+                        raw.description[:2500],
+                        1 if raw.has_camera else 0,
+                        1 if raw.has_screen else 0,
+                        1 if raw.has_sensors else 0,
+                        raw.equipment_status,
+                        json.dumps(raw.equipment_tags, ensure_ascii=False),
+                        1 if raw.is_super_deal else 0,
+                        raw.price_evaluation,
+                        scored.score,
+                        json.dumps(scored.score_breakdown, ensure_ascii=False),
+                        json.dumps(scored.pros, ensure_ascii=False),
+                        json.dumps(scored.warnings, ensure_ascii=False),
+                        1 if scored.is_exception else 0,
+                        scored.exception_reason,
+                        1 if scored.exception_worthy else 0,
+                        now,
+                        now,
+                        json.dumps(raw.raw_data, ensure_ascii=False)[:4000],
+                    ),
+                )
+                listing_id = int(cur.lastrowid)
+                if price:
+                    conn.execute(
+                        "INSERT INTO price_history (listing_id, price, seen_at) VALUES (?, ?, ?)",
+                        (listing_id, price, now),
+                    )
+                return listing_id, True, 0
+
+            # Actualizacion de anuncio existente o duplicado en otra web
+            listing_id = int(existing["id"])
+            alt_urls: list[dict[str, str]] = json.loads(existing["alt_urls_json"] or "[]")
+            if raw.url != existing["url"] and not any(a.get("url") == raw.url for a in alt_urls):
+                alt_urls.append({"source": raw.source, "url": raw.url})
+
+            old_price = existing["effective_price"]
+            old_cash = existing["price_cash"]
+            old_fin_only = bool(existing["price_is_financed_only"])
+            incoming_cash = raw.price_cash
+            incoming_fin_only = bool(raw.price_is_financed_only)
+
+            # Blindaje economico: nunca sobrescribir un precio al contado confirmado con uno financiado de otra fuente
+            keep_existing_cash = (
+                old_cash is not None
+                and not old_fin_only
+                and (incoming_fin_only or incoming_cash is None)
+            )
+            if keep_existing_cash:
+                best_price = old_cash
+                best_cash = old_cash
+                best_fin = raw.price_financed or existing["price_financed"]
+                best_fin_only = 0
+                best_score = existing["score"]
+                best_breakdown = existing["score_breakdown_json"]
+                best_pros = existing["pros_json"]
+                best_warnings = existing["warnings_json"]
+                best_is_exc = existing["is_exception"]
+                best_exc_reason = existing["exception_reason"]
+                best_exc_worthy = existing["exception_worthy"]
+            else:
+                best_price = price if price is not None else old_price
+                best_cash = incoming_cash if incoming_cash is not None else (None if incoming_fin_only else old_cash)
+                best_fin = raw.price_financed or existing["price_financed"]
+                best_fin_only = 1 if incoming_fin_only else 0
+                best_score = scored.score
+                best_breakdown = json.dumps(scored.score_breakdown, ensure_ascii=False)
+                best_pros = json.dumps(scored.pros, ensure_ascii=False)
+                best_warnings = json.dumps(scored.warnings, ensure_ascii=False)
+                best_is_exc = 1 if scored.is_exception else 0
+                best_exc_reason = scored.exception_reason
+                best_exc_worthy = 1 if scored.exception_worthy else 0
+
+            initial_price = existing["initial_price"] or best_price or old_price
+            price_drop_delta = 0
+            total_drop = int(existing["price_drop_eur"] or 0)
+
+            comparable_drop = (
+                raw.source == existing["source"]
+                or (old_cash is not None and not old_fin_only and incoming_cash is not None and not incoming_fin_only)
+            )
+            if comparable_drop and best_price and old_price and best_price < old_price:
+                price_drop_delta = old_price - best_price
+                if initial_price and initial_price > best_price:
+                    total_drop = initial_price - best_price
+                conn.execute(
+                    "INSERT INTO price_history (listing_id, price, seen_at) VALUES (?, ?, ?)",
+                    (listing_id, best_price, now),
+                )
+            elif best_price and not old_price:
+                conn.execute(
+                    "INSERT INTO price_history (listing_id, price, seen_at) VALUES (?, ?, ?)",
+                    (listing_id, best_price, now),
+                )
+
+            # Preservar el mejor nivel de equipamiento ya detectado
+            has_cam = bool(existing["has_camera"]) or raw.has_camera
+            has_scr = bool(existing["has_screen"]) or raw.has_screen
+            has_sen = bool(existing["has_sensors"]) or raw.has_sensors
+            eq_status = existing["equipment_status"]
+            if raw.equipment_status == "confirmado" or (has_cam or has_scr or has_sen):
+                eq_status = "confirmado"
+            elif raw.equipment_status == "probable" and eq_status == "sin_confirmar":
+                eq_status = "probable"
+
+            merged_tags = sorted(
+                set(json.loads(existing["equipment_tags_json"] or "[]")) | set(raw.equipment_tags)
+            )
+            best_desc = raw.description if len(raw.description) > len(existing["description"] or "") else existing["description"]
+            best_img = raw.image_url or existing["image_url"]
+
+            conn.execute(
+                """
+                UPDATE listings SET
+                    alt_urls_json = ?,
+                    title = CASE WHEN length(?) > length(title) THEN ? ELSE title END,
+                    km = COALESCE(?, km),
+                    price_listed = COALESCE(?, price_listed),
+                    price_cash = ?,
+                    price_financed = ?,
+                    effective_price = ?,
+                    price_is_financed_only = ?,
+                    initial_price = COALESCE(initial_price, ?),
+                    price_drop_eur = ?,
+                    power_hp = COALESCE(?, power_hp),
+                    dgt_label = CASE WHEN ? != '' THEN ? ELSE dgt_label END,
+                    city = CASE WHEN city = '' THEN ? ELSE city END,
+                    province = CASE WHEN province = '' OR province LIKE '{%' THEN ? ELSE province END,
+                    image_url = ?,
+                    description = ?,
+                    has_camera = ?,
+                    has_screen = ?,
+                    has_sensors = ?,
+                    equipment_status = ?,
+                    equipment_tags_json = ?,
+                    is_super_deal = MAX(is_super_deal, ?),
+                    score = ?,
+                    score_breakdown_json = ?,
+                    pros_json = ?,
+                    warnings_json = ?,
+                    is_exception = ?,
+                    exception_reason = ?,
+                    exception_worthy = ?,
+                    last_seen_at = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(alt_urls, ensure_ascii=False),
+                    raw.title,
+                    raw.title,
+                    raw.km,
+                    raw.price_listed,
+                    best_cash,
+                    best_fin,
+                    best_price,
+                    best_fin_only,
+                    initial_price,
+                    total_drop,
+                    raw.power_hp,
+                    raw.dgt_label,
+                    raw.dgt_label,
+                    raw.city,
+                    raw.province,
+                    best_img,
+                    (best_desc or "")[:2500],
+                    1 if has_cam else 0,
+                    1 if has_scr else 0,
+                    1 if has_sen else 0,
+                    eq_status,
+                    json.dumps(merged_tags, ensure_ascii=False),
+                    1 if raw.is_super_deal else 0,
+                    best_score,
+                    best_breakdown,
+                    best_pros,
+                    best_warnings,
+                    best_is_exc,
+                    best_exc_reason,
+                    best_exc_worthy,
+                    now,
+                    listing_id,
+                ),
+            )
+            return listing_id, False, price_drop_delta
+
+    def mark_notified(self, listing_id: int, price: int | None) -> None:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE listings SET notified_at = ?, last_notified_price = ? WHERE id = ?",
+                (now, price, listing_id),
+            )
+
+    def record_source_run(
+        self,
+        source: str,
+        started_at: str,
+        finished_at: str,
+        status: str,
+        found_count: int = 0,
+        new_count: int = 0,
+        error_message: str = "",
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO source_runs (source, started_at, finished_at, status, found_count, new_count, error_message)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (source, started_at, finished_at, status, found_count, new_count, error_message[:500]),
+            )
+
+    def get_latest_source_runs(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT sr.*
+                FROM source_runs sr
+                INNER JOIN (
+                    SELECT source, MAX(id) AS max_id FROM source_runs GROUP BY source
+                ) latest ON sr.id = latest.max_id
+                ORDER BY sr.source
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def set_user_status(self, listing_id: int, status: str) -> bool:
+        if status not in ("active", "favorite", "discarded"):
+            raise ValueError(f"Estado invalido: {status}")
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE listings SET user_status = ? WHERE id = ?",
+                (status, listing_id),
+            )
+            return cur.rowcount > 0
+
+    def set_user_note(self, listing_id: int, note: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE listings SET user_note = ? WHERE id = ?",
+                (note.strip()[:1000], listing_id),
+            )
+            return cur.rowcount > 0
+
+    def get_listing_by_id(self, listing_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
+            return self._hydrate_row(row) if row else None
+
+    def get_listings(
+        self,
+        tab: str = "ranking",
+        source: str = "",
+        andalucia_only: bool = False,
+        camera_only: bool = False,
+        cash_only: bool = False,
+        q: str = "",
+        min_score: int = 0,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+
+        if tab == "discarded":
+            clauses.append("user_status = 'discarded'")
+        else:
+            clauses.append("user_status != 'discarded'")
+
+        if tab == "ranking":
+            clauses.append("(is_exception = 0 OR exception_worthy = 1)")
+        elif tab == "budget":
+            clauses.append("is_exception = 0")
+        elif tab == "exceptions":
+            clauses.append("is_exception = 1")
+        elif tab == "favorites":
+            clauses.append("user_status = 'favorite'")
+        elif tab == "drops":
+            clauses.append("price_drop_eur > 0")
+
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+
+        if andalucia_only:
+            clauses.append(
+                "lower(province) IN ('malaga', 'málaga', 'cadiz', 'cádiz', 'sevilla', 'cordoba', 'córdoba', 'granada', 'huelva', 'jaen', 'jaén', 'almeria', 'almería')"
+            )
+
+        if camera_only:
+            clauses.append("(has_camera = 1 OR has_screen = 1)")
+
+        if cash_only:
+            clauses.append("price_is_financed_only = 0")
+
+        if min_score > 0:
+            clauses.append("score >= ?")
+            params.append(min_score)
+
+        if q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append("(title LIKE ? OR make LIKE ? OR model LIKE ? OR city LIKE ? OR province LIKE ? OR description LIKE ?)")
+            params.extend([like, like, like, like, like, like])
+
+        where_sql = " AND ".join(clauses) if clauses else "1=1"
+        order_sql = "price_drop_eur DESC, score DESC" if tab == "drops" else "score DESC, effective_price ASC"
+
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM listings WHERE {where_sql} ORDER BY {order_sql} LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            return [self._hydrate_row(r) for r in rows]
+
+    def get_stats(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN user_status != 'discarded' AND (is_exception = 0 OR exception_worthy = 1) THEN 1 ELSE 0 END) AS ranking_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND is_exception = 0 THEN 1 ELSE 0 END) AS budget_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND is_exception = 1 AND exception_worthy = 1 THEN 1 ELSE 0 END) AS exception_worthy_count,
+                    SUM(CASE WHEN user_status = 'favorite' THEN 1 ELSE 0 END) AS favorites_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND price_drop_eur > 0 THEN 1 ELSE 0 END) AS drops_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND (has_camera = 1 OR has_screen = 1) THEN 1 ELSE 0 END) AS equipped_count,
+                    MAX(last_seen_at) AS last_seen_at
+                FROM listings
+                """
+            ).fetchone()
+            return {k: (row[k] if row and row[k] is not None else 0) for k in row.keys()} if row else {}
+
+    @staticmethod
+    def _hydrate_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["alt_urls"] = json.loads(d.pop("alt_urls_json", "[]") or "[]")
+        d["equipment_tags"] = json.loads(d.pop("equipment_tags_json", "[]") or "[]")
+        d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}") or "{}")
+        d["pros"] = json.loads(d.pop("pros_json", "[]") or "[]")
+        d["warnings"] = json.loads(d.pop("warnings_json", "[]") or "[]")
+        d.pop("raw_json", None)
+        d["has_camera"] = bool(d["has_camera"])
+        d["has_screen"] = bool(d["has_screen"])
+        d["has_sensors"] = bool(d["has_sensors"])
+        d["price_is_financed_only"] = bool(d["price_is_financed_only"])
+        d["is_super_deal"] = bool(d["is_super_deal"])
+        d["is_exception"] = bool(d["is_exception"])
+        d["exception_worthy"] = bool(d["exception_worthy"])
+        return d

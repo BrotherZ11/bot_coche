@@ -1,0 +1,259 @@
+"""Aplicacion web Starlette + planificador continuo APScheduler."""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from apscheduler.schedulers.background import BackgroundScheduler
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.templating import Jinja2Templates
+
+from ..config import Settings
+from ..database import Database, utc_now_iso
+from ..notifier import TelegramNotifier
+from ..runner import run_scan
+from ..scoring import score_listing
+from ..scrapers.custom_watchlist import add_watchlist_url, fetch_single_url, load_watchlist_urls
+
+WEB_DIR = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+
+
+class ScanCoordinator:
+    """Coordina escaneos manuales y automaticos evitando solapamientos."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.is_scanning = False
+        self.last_scan_at: str = ""
+        self.last_summary: dict[str, Any] = {}
+        self.last_error: str = ""
+        self.scheduler: BackgroundScheduler | None = None
+
+    def trigger_async(self) -> bool:
+        if self.is_scanning:
+            return False
+        t = threading.Thread(target=self.run_once, daemon=True)
+        t.start()
+        return True
+
+    def run_once(self) -> None:
+        if not self.lock.acquire(blocking=False):
+            return
+        self.is_scanning = True
+        self.last_error = ""
+        try:
+            summary = run_scan(self.settings, send_notifications=True, export_static=True)
+            self.last_scan_at = utc_now_iso()
+            self.last_summary = {
+                "total_raw": summary.total_raw,
+                "total_scored": summary.total_scored,
+                "new_saved": summary.new_saved,
+                "price_drops": summary.price_drops,
+                "notified": summary.notified,
+                "enriched": summary.enriched,
+            }
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            self.is_scanning = False
+            self.lock.release()
+
+
+def create_app(settings: Settings | None = None, with_scheduler: bool = False) -> Starlette:
+    use_env_reload = settings is None
+    cfg = settings or Settings.from_env()
+    db = Database(cfg.db_path)
+    coordinator = ScanCoordinator(cfg)
+
+    def _effective_cfg() -> Settings:
+        if use_env_reload:
+            fresh = Settings.from_env()
+            coordinator.settings = fresh
+            return fresh
+        return cfg
+
+    async def index(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request,
+            "dashboard.html",
+            {
+                "max_price": cfg.max_price_eur,
+                "max_km": cfg.max_km,
+                "interval_min": cfg.scan_interval_minutes,
+            },
+        )
+
+    async def api_listings(request: Request) -> JSONResponse:
+        qp = request.query_params
+        tab = qp.get("tab", "ranking")
+        source = qp.get("source", "")
+        andalucia_only = qp.get("andalucia_only", "0") in ("1", "true", "yes")
+        camera_only = qp.get("camera_only", "0") in ("1", "true", "yes")
+        cash_only = qp.get("cash_only", "0") in ("1", "true", "yes")
+        q = qp.get("q", "")
+        try:
+            min_score = int(qp.get("min_score", "0") or 0)
+        except ValueError:
+            min_score = 0
+        try:
+            limit = min(200, max(1, int(qp.get("limit", "100") or 100)))
+        except ValueError:
+            limit = 100
+
+        rows = db.get_listings(
+            tab=tab,
+            source=source,
+            andalucia_only=andalucia_only,
+            camera_only=camera_only,
+            cash_only=cash_only,
+            q=q,
+            min_score=min_score,
+            limit=limit,
+        )
+        return JSONResponse({"items": rows, "stats": db.get_stats()})
+
+    async def api_status(_: Request) -> JSONResponse:
+        active_cfg = _effective_cfg()
+        next_run = None
+        if coordinator.scheduler:
+            job = coordinator.scheduler.get_job("car_scan")
+            if job and job.next_run_time:
+                next_run = job.next_run_time.isoformat()
+
+        notifier = TelegramNotifier(active_cfg.telegram_bot_token, active_cfg.telegram_chat_id)
+        return JSONResponse(
+            {
+                "is_scanning": coordinator.is_scanning,
+                "last_scan_at": coordinator.last_scan_at,
+                "last_summary": coordinator.last_summary,
+                "last_error": coordinator.last_error,
+                "next_run_at": next_run,
+                "telegram_configured": notifier.is_configured,
+                "stats": db.get_stats(),
+                "sources": db.get_latest_source_runs(),
+            }
+        )
+
+    async def api_scan(_: Request) -> JSONResponse:
+        _effective_cfg()
+        started = coordinator.trigger_async()
+        return JSONResponse(
+            {"started": started, "is_scanning": coordinator.is_scanning},
+            status_code=202 if started else 200,
+        )
+
+    async def api_watchlist_get(_: Request) -> JSONResponse:
+        return JSONResponse({"urls": load_watchlist_urls()})
+
+    async def api_watchlist_add(request: Request) -> JSONResponse:
+        body = await request.json()
+        url = str(body.get("url") or "").strip()
+        if not url.startswith("http"):
+            return JSONResponse({"error": "URL inválida"}, status_code=400)
+        add_watchlist_url(url)
+        try:
+            raw = fetch_single_url(url)
+        except Exception as exc:
+            return JSONResponse({"saved": True, "analyzed": False, "error": f"Guardada para próximos escaneos ({exc})"}, status_code=200)
+        if not raw:
+            return JSONResponse({"saved": True, "analyzed": False, "error": "No se pudo extraer precio automático"}, status_code=200)
+        scored = score_listing(raw, _effective_cfg())
+        if not scored:
+            return JSONResponse({"saved": True, "analyzed": False, "error": "El coche queda fuera de tus filtros (manual, precio contado >16.800€ o >130.000km)"}, status_code=200)
+        lid, is_new, _ = db.upsert_listing(scored)
+        row = db.get_listing_by_id(lid)
+        return JSONResponse({"saved": True, "analyzed": True, "is_new": is_new, "item": row})
+
+    async def api_set_status(request: Request) -> JSONResponse:
+        listing_id = int(request.path_params["listing_id"])
+        body = await request.json()
+        status = str(body.get("status") or "")
+        try:
+            ok = db.set_user_status(listing_id, status)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if not ok:
+            return JSONResponse({"error": "No encontrado"}, status_code=404)
+        return JSONResponse({"ok": True, "status": status})
+
+    async def api_set_note(request: Request) -> JSONResponse:
+        listing_id = int(request.path_params["listing_id"])
+        body = await request.json()
+        note = str(body.get("note") or "")
+        ok = db.set_user_note(listing_id, note)
+        if not ok:
+            return JSONResponse({"error": "No encontrado"}, status_code=404)
+        return JSONResponse({"ok": True, "note": note})
+
+    async def api_test_telegram(_: Request) -> JSONResponse:
+        active_cfg = _effective_cfg()
+        notifier = TelegramNotifier(active_cfg.telegram_bot_token, active_cfg.telegram_chat_id)
+        if not notifier.is_configured:
+            return JSONResponse(
+                {"ok": False, "error": "Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID en .env"},
+                status_code=400,
+            )
+        ok = notifier.send_text("✅ <b>bot_coche</b>: prueba de conexión desde el dashboard web.")
+        return JSONResponse({"ok": ok})
+
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/api/listings", api_listings, methods=["GET"]),
+        Route("/api/status", api_status, methods=["GET"]),
+        Route("/api/scan", api_scan, methods=["POST"]),
+        Route("/api/watchlist", api_watchlist_get, methods=["GET"]),
+        Route("/api/watchlist", api_watchlist_add, methods=["POST"]),
+        Route("/api/listings/{listing_id:int}/status", api_set_status, methods=["POST"]),
+        Route("/api/listings/{listing_id:int}/note", api_set_note, methods=["POST"]),
+        Route("/api/telegram/test", api_test_telegram, methods=["POST"]),
+        Mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static"),
+    ]
+
+    scheduler: BackgroundScheduler | None = None
+    lifespan_cm = None
+
+    if with_scheduler:
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(
+            coordinator.run_once,
+            "interval",
+            minutes=cfg.scan_interval_minutes,
+            id="car_scan",
+            max_instances=1,
+            coalesce=True,
+        )
+        coordinator.scheduler = scheduler
+
+        @contextlib.asynccontextmanager
+        async def _lifespan(_: Starlette):
+            scheduler.start()
+            if db.count_listings() == 0:
+                coordinator.trigger_async()
+            try:
+                yield
+            finally:
+                scheduler.shutdown(wait=False)
+
+        lifespan_cm = _lifespan
+
+    app = Starlette(routes=routes, lifespan=lifespan_cm)
+    app.state.coordinator = coordinator
+    app.state.db = db
+
+    return app
+
+
+def run_server_with_scheduler() -> None:
+    cfg = Settings.from_env()
+    app = create_app(cfg, with_scheduler=True)
+    uvicorn.run(app, host=cfg.dashboard_host, port=cfg.dashboard_port, log_level="info")

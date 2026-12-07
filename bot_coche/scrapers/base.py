@@ -1,0 +1,501 @@
+"""Utilidades compartidas de parsing, normalizacion y deteccion de equipamiento."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Iterable
+
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+}
+
+ANDALUSIA_PROVINCES = {
+    "malaga",
+    "cadiz",
+    "sevilla",
+    "cordoba",
+    "granada",
+    "huelva",
+    "jaen",
+    "almeria",
+}
+
+ZIP_PREFIX_TO_PROVINCE = {
+    "04": "Almería",
+    "11": "Cádiz",
+    "14": "Córdoba",
+    "18": "Granada",
+    "21": "Huelva",
+    "23": "Jaén",
+    "29": "Málaga",
+    "41": "Sevilla",
+    "28": "Madrid",
+    "08": "Barcelona",
+    "46": "Valencia",
+    "03": "Alicante",
+    "30": "Murcia",
+    "50": "Zaragoza",
+    "48": "Vizcaya",
+    "06": "Badajoz",
+    "10": "Cáceres",
+    "13": "Ciudad Real",
+    "45": "Toledo",
+    "15": "A Coruña",
+    "36": "Pontevedra",
+    "33": "Asturias",
+    "39": "Cantabria",
+    "47": "Valladolid",
+    "37": "Salamanca",
+    "24": "León",
+    "09": "Burgos",
+    "20": "Guipúzcoa",
+    "01": "Álava",
+    "31": "Navarra",
+    "26": "La Rioja",
+    "12": "Castellón",
+    "43": "Tarragona",
+    "17": "Girona",
+    "25": "Lleida",
+    "07": "Baleares",
+    "35": "Las Palmas",
+    "38": "Santa Cruz de Tenerife",
+}
+
+CITY_TO_PROVINCE = {
+    "setenil": "Cádiz",
+    "ronda": "Málaga",
+    "marbella": "Málaga",
+    "estepona": "Málaga",
+    "fuengirola": "Málaga",
+    "mijas": "Málaga",
+    "torremolinos": "Málaga",
+    "benalmadena": "Málaga",
+    "antequera": "Málaga",
+    "velez-malaga": "Málaga",
+    "malaga": "Málaga",
+    "jerez": "Cádiz",
+    "algeciras": "Cádiz",
+    "chiclana": "Cádiz",
+    "san fernando": "Cádiz",
+    "cadiz": "Cádiz",
+    "dos hermanas": "Sevilla",
+    "alcala de guadaira": "Sevilla",
+    "utrera": "Sevilla",
+    "sevilla": "Sevilla",
+    "cordoba": "Córdoba",
+    "granada": "Granada",
+    "madrid": "Madrid",
+    "barcelona": "Barcelona",
+    "valencia": "Valencia",
+    "alicante": "Alicante",
+    "murcia": "Murcia",
+    "zaragoza": "Zaragoza",
+}
+
+CAMERA_PATTERNS = [
+    r"\bc[aá]mara\s*(?:de\s*)?(?:visi[oó]n\s*)?(?:trasera|marcha\s*atr[aá]s|aparcamiento|360|perimetral|parking)?\b",
+    r"\bpark\s*assist\b",
+    r"\bvisi[oó]n\s*360\b",
+    r"\brear\s*(?:view\s*)?camera\b",
+]
+
+SCREEN_PATTERNS = [
+    r"\bpantalla\s*(?:t[aá]ctil|multimedia|central|grande|navegador)?\b",
+    r"\bapple\s*carplay\b",
+    r"\bcar\s*play\b",
+    r"\bandroid\s*auto\b",
+    r"\bapp-?connect\b",
+    r"\bfull\s*link\b",
+    r"\bmirror\s*link\b",
+    r"\bsmartlink\b",
+    r"\bvirtual\s*cockpit\b",
+    r"\bnavegador\b",
+    r"\bgps\b",
+    r"\bbluetooth\b.*\bpantalla\b",
+]
+
+SENSOR_PATTERNS = [
+    r"\bsensores?\s*(?:de\s*)?(?:aparcamiento|parking|traseros?|delanteros?)\b",
+    r"\bparktronic\b",
+    r"\bpdc\b",
+    r"\bayuda\s*(?:al\s*)?aparcamiento\b",
+]
+
+
+def strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def normalize_province(city: str = "", province: str = "", zip_code: str = "") -> str:
+    for candidate in (province, city):
+        low = strip_accents(candidate).lower().strip()
+        if not low:
+            continue
+        for key, canonical in CITY_TO_PROVINCE.items():
+            if key in low:
+                return canonical
+        for prov in ANDALUSIA_PROVINCES:
+            if prov in low:
+                return CITY_TO_PROVINCE.get(prov, candidate.strip().title())
+
+    zip_clean = re.sub(r"\D", "", zip_code or "")
+    if len(zip_clean) >= 2:
+        pref = zip_clean[:2]
+        if pref in ZIP_PREFIX_TO_PROVINCE:
+            return ZIP_PREFIX_TO_PROVINCE[pref]
+
+    return (province or city or "").strip().title()
+
+
+def is_andalusia(province: str = "", city: str = "") -> bool:
+    norm = strip_accents(normalize_province(city=city, province=province)).lower()
+    return norm in ANDALUSIA_PROVINCES
+
+
+def parse_price_strict_eur(value: object) -> int | None:
+    """Extrae solo precios acompañados explicitamente de simbolo € o EUR."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = int(round(value))
+        return val if val > 0 else None
+    text = re.sub(r"[,\.]00\b", "", str(value))
+    eur_patterns = (
+        r"(?:€|eur)\s*(\d{1,3}(?:[.\s]\d{3})+|\d{3,6})",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{3,6})\s*(?:€|eur\b)",
+    )
+    for pat in eur_patterns:
+        m_eur = re.search(pat, text, re.I)
+        if m_eur:
+            digits = re.sub(r"[^\d]", "", m_eur.group(1))
+            try:
+                val = int(digits)
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    return None
+
+
+def parse_price(value: object) -> int | None:
+    strict = parse_price_strict_eur(value)
+    if strict is not None:
+        return strict
+    if value is None or isinstance(value, (int, float)):
+        return None
+    text = re.sub(r"[,\.]00\b", "", str(value))
+    m = re.search(r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})", text)
+    if not m:
+        return None
+    digits = re.sub(r"[^\d]", "", m.group(1))
+    try:
+        val = int(digits)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def parse_km(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = int(round(value))
+        return val if val >= 0 else None
+    text = str(value)
+    m = re.search(r"(\d{1,3}(?:[.\s]\d{3})+|\d{1,6})\s*(?:km|kms|kil[oó]metros)?", text, re.I)
+    if not m:
+        return None
+    digits = re.sub(r"[^\d]", "", m.group(1))
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def parse_year(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value if 1995 <= value <= 2027 else None
+    m = re.search(r"\b(199\d|20[0-2]\d)\b", str(value))
+    return int(m.group(1)) if m else None
+
+
+def parse_hp(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = int(round(value))
+        return val if 30 <= val <= 900 else None
+    text = str(value)
+    m = re.search(r"\b(\d{2,3})\s*(?:cv|hp|ch)\b", text, re.I)
+    if m:
+        val = int(m.group(1))
+        return val if 30 <= val <= 900 else None
+    m_kw = re.search(r"\b(\d{2,3})\s*kw\b", text, re.I)
+    if m_kw:
+        return int(round(int(m_kw.group(1)) * 1.3596))
+    return None
+
+
+KNOWN_FINANCING_DEALERS = (
+    "ocasionplus",
+    "flexicar",
+    "clicars",
+    "hrmotor",
+    "hr motor",
+    "driveris",
+    "spoticar",
+    "canalcar",
+    "yamovil",
+)
+
+NO_FINANCING_OBLIGATION_MARKERS = (
+    "no esta vinculado a ninguna obligacion de financiacion",
+    "sin obligacion de financiar",
+    "sin necesidad de financiar",
+    "mismo precio al contado",
+    "precio unico al contado",
+    "no sujeto a financiacion",
+)
+
+
+def has_no_financing_obligation(text: str) -> bool:
+    low = strip_accents(text or "").lower()
+    return any(m in low for m in NO_FINANCING_OBLIGATION_MARKERS)
+
+
+def has_explicit_cash_mention(text: str) -> bool:
+    low = strip_accents(text or "").lower()
+    if has_no_financing_obligation(low):
+        return True
+    return bool(re.search(r"\b(?:al\s*)?contado\b|\bsin\s*financiar\b", low))
+
+
+def is_explicitly_automatic_text(text: str) -> bool:
+    """Detecta transmision automatica real ignorando extras como luces/clima/freno automatico."""
+    low = strip_accents(text or "").lower()
+    noise_phrases = (
+        r"encendido\s+automatic[oa]",
+        r"luces\s+automatic[oa]s?",
+        r"cambio\s+de\s+luces\s+automatico",
+        r"climatizador\s+automatic[oa]",
+        r"clima\s+automatic[oa]",
+        r"freno\s+(?:de\s+)?(?:mano|estacionamiento)\s+automatic[oa]",
+        r"limpiaparabrisas\s+automatic[oa]",
+        r"sensor\s+de\s+lluvia\s+automatic[oa]",
+        r"start\s*/?\s*stop\s+automatic[oa]",
+        r"porton\s+automatic[oa]",
+    )
+    cleaned = low
+    for npat in noise_phrases:
+        cleaned = re.sub(npat, " ", cleaned)
+
+    if re.search(r"\bcambio\s+manual\b|\btransmision\s+manual\b|\b[56]\s*velocidades\b|\bmanual\b", cleaned):
+        if not re.search(
+            r"\b(?:cambio\s+automatico|transmision\s+automatica|automatic[oa]|dsg|dct|cvt|e-cvt|eat[68]|tiptronic|s-?tronic|7g-?dct|steptronic)\b",
+            cleaned,
+        ):
+            return False
+
+    return bool(
+        re.search(
+            r"\b(?:cambio\s+automatico|transmision\s+automatica|automatic[oa]|dsg\d?|dct|cvt|e-cvt|eat[68]|tiptronic|s-?tronic|7g-?dct|steptronic|e-tech|hybrid\+?|hibrido\s+enchufable|100%\s*electrico)\b",
+            cleaned,
+        )
+    )
+
+
+def looks_like_financed_price(
+    listed_price: int | None, seller_name: str = "", description: str = ""
+) -> bool:
+    """Detecta precios sospechosos de ser solo oferta financiada sin contado confirmado."""
+    if not listed_price:
+        return False
+    low_seller = strip_accents(seller_name or "").lower()
+    low_desc = strip_accents(description or "").lower()
+    if has_no_financing_obligation(low_desc):
+        return False
+    if any(d in low_seller for d in KNOWN_FINANCING_DEALERS):
+        return True
+    # OcasionPlus/similares suelen publicar descuentos exactos del 10% con precios acabados en digitos atipicos (ej. 14.864, 13.773, 15.364)
+    if listed_price > 8000 and (listed_price % 10) not in (0, 5, 9):
+        return True
+    return False
+
+
+def extract_cash_and_financed_prices(
+    text: str, listed_price: int | None = None
+) -> tuple[int | None, int | None, int | None, bool]:
+    """Separa precio al contado vs financiado en textos espanoles.
+
+    Retorna: (price_cash, price_financed, effective_price, price_is_financed_only)
+    """
+    low = (text or "").lower()
+    cash: int | None = None
+    financed: int | None = None
+
+    cash_patterns = [
+        r"(?:precio\s*)?(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"sin\s*financiar\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado",
+    ]
+    fin_patterns = [
+        r"(?:precio\s*)?(?:alternativo\s*)?(?:oferta\s*)?(?:de\s*)?financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"(?:precio\s*)?(?:oferta\s*)?financiado(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"sujet[oa]\s*a\s*financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"financiando(?:\s*el\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"precio\s*con\s*financiaci[oó]n\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?\s*[:\-|\s]*(?:precio\s*)?financiado",
+    ]
+
+    for pat in cash_patterns:
+        m = re.search(pat, low, re.I)
+        if m:
+            p = parse_price(m.group(1))
+            if p and p >= 2000:
+                cash = p
+                break
+
+    for pat in fin_patterns:
+        m = re.search(pat, low, re.I)
+        if m:
+            p = parse_price(m.group(1))
+            if p and p >= 2000:
+                financed = p
+                break
+
+    financed_only_markers = any(
+        k in low
+        for k in (
+            "sujeto a financiaci",
+            "sujeta a financiaci",
+            "precio financiado",
+            "financiando con nosotros",
+            "financiando el 100%",
+            "oferta financiado",
+            "oferta de financiacion",
+            "obligatorio financiar",
+        )
+    )
+
+    if cash is not None:
+        return cash, financed, cash, False
+
+    if has_no_financing_obligation(low) and listed_price:
+        return listed_price, None, listed_price, False
+
+    if financed is not None and listed_price and listed_price > financed:
+        return listed_price, financed, listed_price, False
+
+    if financed is not None and (listed_price is None or abs(listed_price - financed) < 100):
+        return None, financed, financed, True
+
+    if listed_price and financed_only_markers and financed is None:
+        return None, listed_price, listed_price, True
+
+    return listed_price, financed, listed_price, False
+
+
+def detect_equipment(text: str) -> tuple[bool, bool, bool, list[str]]:
+    """Detecta camara trasera/360, pantalla/CarPlay/Android Auto y sensores."""
+    low = (text or "").lower()
+    has_camera = any(re.search(p, low, re.I) for p in CAMERA_PATTERNS)
+    has_screen = any(re.search(p, low, re.I) for p in SCREEN_PATTERNS)
+    has_sensors = any(re.search(p, low, re.I) for p in SENSOR_PATTERNS)
+
+    tags: list[str] = []
+    if has_camera:
+        tags.append("Cámara")
+    if has_screen:
+        if "carplay" in low or "car play" in low:
+            tags.append("CarPlay")
+        if "android auto" in low:
+            tags.append("Android Auto")
+        if not any(t in tags for t in ("CarPlay", "Android Auto")):
+            tags.append("Pantalla")
+        elif "pantalla" in low:
+            tags.append("Pantalla")
+    if has_sensors:
+        tags.append("Sensores")
+
+    return has_camera, has_screen, has_sensors, tags
+
+
+def infer_dgt_label(fuel: str, year: int | None, explicit_label: str = "") -> str:
+    if explicit_label:
+        lbl = strip_accents(explicit_label).upper().strip()
+        for valid in ("0", "CERO", "ECO", "C", "B"):
+            if valid in lbl:
+                return "0" if valid in ("0", "CERO") else valid
+
+    f = strip_accents(fuel or "").lower()
+    if any(k in f for k in ("electric", "eléctric", "ev", "enchufable", "phev")):
+        return "0"
+    if any(k in f for k in ("hibrid", "hybrid", "hev", "mhev", "glp", "gnc", "gas")):
+        return "ECO"
+    if "gasolina" in f or "petrol" in f or "benzin" in f:
+        if year is None or year >= 2006:
+            return "C"
+        return "B"
+    if "diesel" in f or "diésel" in f:
+        if year is None or year >= 2015:
+            return "C"
+        if year >= 2006:
+            return "B"
+    return ""
+
+
+def normalize_fuel(raw_fuel: str, text: str = "") -> str:
+    combined = strip_accents(f"{raw_fuel} {text}").lower()
+    if any(k in combined for k in ("enchufable", "phev", "plug-in", "plug in")):
+        return "Híbrido Enchufable"
+    if any(k in combined for k in ("100% electric", "electrico", "electric", "bev")):
+        if "hibrid" not in combined and "hybrid" not in combined:
+            return "Eléctrico"
+    if any(k in combined for k in ("hibrid", "hybrid", "e-tech", "hev", "mhev", "mild hybrid")):
+        return "Híbrido"
+    if "glp" in combined or "bifuel" in combined:
+        return "GLP"
+    if "diesel" in combined or "tdi" in combined or "hdi" in combined or "dci" in combined or "cdti" in combined:
+        return "Diésel"
+    if "gasolina" in combined or "tsi" in combined or "tfsi" in combined or "puretech" in combined or "ecoboost" in combined or "tce" in combined:
+        return "Gasolina"
+    return (raw_fuel or "").strip().title()
+
+
+def infer_seller_type(seller_type_raw: str, seller_name: str, description: str) -> str:
+    low_name = (seller_name or "").lower()
+    low_desc = (description or "").lower()
+    low_type = (seller_type_raw or "").lower()
+
+    official_brands = (
+        "toyota", "hyundai", "kia", "seat", "cupra", "volkswagen", "skoda",
+        "peugeot", "citroen", "opel", "renault", "dacia", "ford", "mazda",
+        "suzuki", "honda", "nissan", "bmw", "mercedes", "audi", "volvo",
+        "spoticar", "das weltauto", "toyota ocasion", "motor", "automoviles",
+    )
+    big_dealers = ("ocasionplus", "flexicar", "clicars", "autohero", "hr motor", "hrmotor", "driveris")
+
+    if any(b in low_name or b in low_desc for b in big_dealers):
+        return "compraventa"
+    if low_type in ("private", "particular") and not any(
+        k in low_desc for k in ("financiacion", "financiación", "garantia de 12 meses", "concesionario", "iva deducible", "ref.")
+    ):
+        return "particular"
+    if any(b in low_name for b in official_brands):
+        return "concesionario_oficial"
+    if low_type in ("dealer", "profesional", "professional") or seller_name:
+        return "concesionario"
+    return "particular"
+
+
+def iter_unique(seq: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(x for x in seq if x))
