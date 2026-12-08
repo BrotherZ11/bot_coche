@@ -122,5 +122,32 @@ def test_normalize_province_and_dgt():
     assert normalize_province(city="Ronda") == "Málaga"
     assert normalize_province(zip_code="29004") == "Málaga"
     assert infer_dgt_label("Híbrido", 2020) == "ECO"
+    assert infer_dgt_label("HEV", 2022) == "ECO"
+    assert infer_dgt_label("MHEV", 2023) == "ECO"
+    assert infer_dgt_label("GLP", 2022) == "ECO"
+    assert infer_dgt_label("Gas natural", 2022) == "ECO"
+    assert infer_dgt_label("Híbrido Enchufable", 2022) == "0"
     assert infer_dgt_label("Eléctrico", 2021) == "0"
+    assert infer_dgt_label("Gasolina", 2022) == "C"
+    assert infer_dgt_label("Gasolina", 2004) == "B"
+    assert infer_dgt_label("Gasolina", 2022, explicit_label="Etiqueta C") == "C"
     assert infer_dgt_label("Diésel", 2018) == "C"
+
+
+def test_autocasion_rejects_manual_mg_zs():
+    from bot_coche.scrapers.autocasion import _parse_autocasion_page
+    from bot_coche.scrapers.base import is_manual_car
+
+    assert is_manual_car("MG ZS SUV 1.5 VTi-Tech Comfort 78kW", "", "Automático", "") is True
+
+    fake_html = """
+    <html><body>
+      <article>
+        <a href="/coches-segunda-mano/mg-zs-suv-ocasion/zs-1-5-vti-tech-comfort-78kw-ref22090702">
+          <h2>MG ZS SUV 1.5 VTi-Tech Comfort 78kW</h2>
+          <span>Al contado 13.990 € Financiado 12.690 € 2022 Gasolina 32.700 km Córdoba</span>
+        </a>
+      </article>
+    </body></html>
+    """
+    assert _parse_autocasion_page(fake_html) == []

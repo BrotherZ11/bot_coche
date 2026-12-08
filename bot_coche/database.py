@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import RawListing, ScoredListing
-from .scrapers.base import is_manual_car
+from .scrapers.base import infer_dgt_label, is_manual_car
 
 MAKE_ALIASES = {
     "vw": "volkswagen",
@@ -636,6 +636,7 @@ class Database:
         """Elimina manuales colados, excluidos de Canarias/Ceuta/Melilla y fusiona duplicados/clones de flota."""
         removed_manual = 0
         removed_non_peninsula = 0
+        fixed_dgt_labels = 0
         merged_dupes = 0
 
         with self.connect() as conn:
@@ -657,6 +658,24 @@ class Database:
 
             if to_delete_ids:
                 conn.executemany("DELETE FROM listings WHERE id = ?", [(i,) for i in to_delete_ids])
+
+            # Limpiar provincias corruptas y etiquetas ECO falsas heredadas en Gasolina/Diésel puros
+            surviving_rows = conn.execute("SELECT id, title, version, description, fuel, year, dgt_label, province FROM listings").fetchall()
+            for sr in surviving_rows:
+                rid = int(sr["id"])
+                if sr["province"] and len(sr["province"]) > 45:
+                    conn.execute("UPDATE listings SET province = '' WHERE id = ?", (rid,))
+                fuel_l = _strip_accents(sr["fuel"] or "").lower()
+                if sr["dgt_label"] == "ECO" and fuel_l in ("gasolina", "diesel"):
+                    blob = _strip_accents(f"{sr['title']} {sr['version'] or ''} {sr['description'] or ''}").lower()
+                    if not re.search(r"\b(?:hibrid|hybrid|mhev|hev|glp|gnc|bifuel|e-tech|48v|mild)\b", blob):
+                        fixed_dgt = infer_dgt_label(sr["fuel"], sr["year"])
+                        if fixed_dgt != "ECO":
+                            conn.execute(
+                                "UPDATE listings SET dgt_label = ?, score = MAX(0, score - 2) WHERE id = ?",
+                                (fixed_dgt, rid),
+                            )
+                            fixed_dgt_labels += 1
 
             # Recargar activos para fusionar duplicados y clones de flota
             active_rows = [
@@ -757,6 +776,7 @@ class Database:
         return {
             "removed_manual": removed_manual,
             "removed_non_peninsula": removed_non_peninsula,
+            "fixed_dgt_labels": fixed_dgt_labels,
             "merged_dupes": merged_dupes,
         }
 

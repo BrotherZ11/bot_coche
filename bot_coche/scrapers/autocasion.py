@@ -15,6 +15,7 @@ from .base import (
     extract_cash_and_financed_prices,
     infer_dgt_label,
     infer_seller_type,
+    is_manual_car,
     normalize_fuel,
     normalize_province,
     parse_hp,
@@ -50,6 +51,8 @@ def _parse_autocasion_page(html: str) -> list[RawListing]:
             parts = [p.strip() for p in text.split("|") if len(p.strip()) > 4]
             title = parts[1] if len(parts) > 1 else (parts[0] if parts else "")
         if not title:
+            continue
+        if is_manual_car(title, "", "", text):
             continue
 
         cash, fin, eff, fin_only = extract_cash_and_financed_prices(text, None)
@@ -121,10 +124,10 @@ def _parse_autocasion_page(html: str) -> list[RawListing]:
 def fetch_autocasion(settings: Settings, max_pages: int = 4) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     urls = [
-        f"{BASE_URL}/coches-ocasion?cambio=automatico&precio_hasta={settings.exception_max_price_eur}&direction=desc&sort=updated_at&page={p}"
+        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=desc&sort=updated_at&page={p}"
         for p in range(1, max_pages + 1)
     ] + [
-        f"{BASE_URL}/coches-ocasion?cambio=automatico&precio_hasta={settings.exception_max_price_eur}&direction=asc&sort=price&page={p}"
+        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=asc&sort=price&page={p}"
         for p in range(1, 3)
     ]
 

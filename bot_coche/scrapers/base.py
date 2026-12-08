@@ -308,6 +308,8 @@ def is_manual_car(
         r"\bport[oó]n\s+manual\b",
     )
     tv_norm = strip_accents(f"{title} {version}").lower()
+    if re.search(r"\bmg\s+zs\b.*\b1\.5\s*vti", tv_norm):
+        return True
     desc_clean = strip_accents(description or "").lower()
     for pat in innocuous:
         desc_clean = re.sub(pat, " ", desc_clean)
@@ -497,20 +499,29 @@ def detect_equipment(text: str) -> tuple[bool, bool, bool, list[str]]:
 def infer_dgt_label(fuel: str, year: int | None, explicit_label: str = "") -> str:
     if explicit_label:
         lbl = strip_accents(explicit_label).upper().strip()
-        for valid in ("0", "CERO", "ECO", "C", "B"):
-            if valid in lbl:
-                return "0" if valid in ("0", "CERO") else valid
+        for code, pat in (
+            ("0", r"\b(?:0|CERO)\b"),
+            ("ECO", r"\bECO\b"),
+            ("C", r"\bC\b"),
+            ("B", r"\bB\b"),
+        ):
+            if re.search(pat, lbl):
+                return code
 
     f = strip_accents(fuel or "").lower()
-    if any(k in f for k in ("electric", "eléctric", "ev", "enchufable", "phev")):
+    if any(k in f for k in ("enchufable", "phev", "plug-in", "plug in")):
         return "0"
-    if any(k in f for k in ("hibrid", "hybrid", "hev", "mhev", "glp", "gnc", "gas")):
+    if any(k in f for k in ("hibrid", "hybrid", "mhev", "hev")):
+        return "ECO"
+    if "electric" in f or re.search(r"\b(?:ev|bev)\b", f):
+        return "0"
+    if re.search(r"\b(?:glp|gnc|gnl|autogas|bifuel|gas\s+natural)\b", f):
         return "ECO"
     if "gasolina" in f or "petrol" in f or "benzin" in f:
         if year is None or year >= 2006:
             return "C"
         return "B"
-    if "diesel" in f or "diésel" in f:
+    if "diesel" in f:
         if year is None or year >= 2015:
             return "C"
         if year >= 2006:
