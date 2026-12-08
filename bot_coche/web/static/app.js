@@ -66,6 +66,24 @@ function hasCriticalWarning(item) {
   return (item.warnings || []).some(w => String(w).includes("⚠️"));
 }
 
+function isNew24h(item) {
+  if (!item.first_seen_at) return false;
+  const dt = new Date(item.first_seen_at);
+  return !isNaN(dt.getTime()) && (Date.now() - dt.getTime()) <= 24 * 3600 * 1000;
+}
+
+function isBaleares(item) {
+  return String(item.province || "").toLowerCase().includes("baleares");
+}
+
+function estimatedSetenilPrice(item) {
+  const base = item.effective_price;
+  if (!base) return null;
+  if (isBaleares(item)) return base + 750;
+  if ((item.warnings || []).some(w => String(w).includes("Lejos de Setenil"))) return base + 550;
+  return null;
+}
+
 function relativeTime(iso) {
   if (!iso) return "N/D";
   const dt = new Date(iso);
@@ -80,12 +98,15 @@ function relativeTime(iso) {
 
 async function loadAllData() {
   const sep = DATA_URL.includes("?") ? "&" : "?";
-  const resp = await fetch(`${DATA_URL}${sep}_ts=${Date.now()}`);
+  const resp = await fetch(`${DATA_URL}${sep}_ts=${Date.now()}`, { cache: "no-store" });
   rawPayload = await resp.json();
   allItems = (rawPayload.items || []).map(it => ({
     ...it,
     _andalucia: isAndalucia(it),
     _critical: hasCriticalWarning(it),
+    _new24: isNew24h(it),
+    _baleares: isBaleares(it),
+    _setenilEst: estimatedSetenilPrice(it),
   }));
 
   if (Array.isArray(userPrefs.compare) && compareIds.size === 0) {
@@ -95,6 +116,22 @@ async function loadAllData() {
   populateDynamicSelects();
   renderHeaderAndSources();
   applyFiltersAndRender();
+}
+
+async function refreshStaticData() {
+  const btn = document.getElementById("btn-refresh-static");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Actualizando...";
+  }
+  try {
+    await loadAllData();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Actualizar datos";
+    }
+  }
 }
 
 function populateDynamicSelects() {
@@ -156,6 +193,7 @@ function updateTabCounts() {
   const active = allItems.filter(i => effectiveStatus(i) !== "discarded");
   document.getElementById("cnt-ranking").textContent = active.filter(i => !i.is_exception || i.exception_worthy).length;
   document.getElementById("cnt-all").textContent = active.length;
+  document.getElementById("cnt-new24").textContent = active.filter(i => i._new24).length;
   document.getElementById("cnt-budget").textContent = active.filter(i => !i.is_exception).length;
   document.getElementById("cnt-exceptions").textContent = active.filter(i => i.is_exception).length;
   document.getElementById("cnt-andalucia").textContent = active.filter(i => i._andalucia).length;
@@ -194,6 +232,7 @@ function applyFiltersAndRender() {
   const prov = document.getElementById("f-province").value;
   const source = document.getElementById("f-source").value;
   const seller = document.getElementById("f-seller").value;
+  const peninsulaOnly = document.getElementById("f-peninsula").checked;
   const cashOnly = document.getElementById("f-cash").checked;
   const camOnly = document.getElementById("f-cam").checked;
   const scrOnly = document.getElementById("f-scr").checked;
@@ -212,6 +251,7 @@ function applyFiltersAndRender() {
     }
 
     if (currentTab === "ranking" && item.is_exception && !item.exception_worthy) return false;
+    if (currentTab === "new24" && !item._new24) return false;
     if (currentTab === "budget" && item.is_exception) return false;
     if (currentTab === "exceptions" && !item.is_exception) return false;
     if (currentTab === "andalucia" && !item._andalucia) return false;
@@ -230,6 +270,7 @@ function applyFiltersAndRender() {
     if (source && item.source !== source) return false;
     if (seller && item.seller_type !== seller) return false;
 
+    if (peninsulaOnly && item._baleares) return false;
     if (cashOnly && item.price_is_financed_only) return false;
     if (camOnly && !item.has_camera) return false;
     if (scrOnly && !item.has_screen) return false;
@@ -388,6 +429,8 @@ function renderCardsView(root) {
     const finSub = c.price_is_financed_only
       ? `<div class="price-sub">⚠️ Solo financiado (est. ~${fmtEur(Math.round(c.effective_price * 1.12))})</div>`
       : (c.price_financed && c.price_cash ? `<div class="price-sub">💵 Contado (financiado: ${fmtEur(c.price_financed)})</div>` : `<div class="price-sub">💵 Al contado</div>`);
+    const setenilSub = c._setenilEst ? `<div class="price-sub" style="color:#fde68a;">≈ ${fmtEur(c._setenilEst)} puesto en Setenil</div>` : "";
+    const newBadge = c._new24 ? `<span class="badge badge-green">🆕 Nuevo 24h</span>` : "";
     const excBadge = c.is_exception ? `<span class="badge badge-amber">⭐ Excepción (${esc(c.exception_reason)})</span>` : "";
     const dropBadge = c.price_drop_eur > 0 ? `<span class="badge badge-green">📉 Baja -${fmtEur(c.price_drop_eur)}</span>` : "";
     const dgtBadge = c.dgt_label ? `<span class="badge">🏷 Etiqueta ${esc(c.dgt_label)}</span>` : "";
@@ -423,7 +466,7 @@ function renderCardsView(root) {
             <h3 class="card-title"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
             <div class="price-box">
               <div class="price-main">${fmtEur(c.effective_price)}</div>
-              ${finSub}
+              ${finSub}${setenilSub}
             </div>
           </div>
           <div class="meta">
@@ -431,7 +474,7 @@ function renderCardsView(root) {
           </div>
           <div class="badges">
             <span class="badge ${eqCls}">📷 ${esc(eqText)}</span>
-            ${dgtBadge}${excBadge}${dropBadge}${alts}
+            ${newBadge}${dgtBadge}${excBadge}${dropBadge}${alts}
           </div>
           <div class="breakdown-bars">${bdItems}</div>
           ${prosHtml}${warnsHtml}
@@ -505,7 +548,7 @@ function renderCompareView(root) {
   const rows = [
     ["Vehículo", c => `<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#38bdf8;font-weight:700;">${esc(c.title)}</a>`],
     ["Puntuación", c => `<strong>🏆 ${c.score}/100</strong>`],
-    ["Precio Contado", c => `<strong>${fmtEur(c.effective_price)}</strong>` + (c.price_financed ? ` (financiado: ${fmtEur(c.price_financed)})` : "")],
+    ["Precio Contado", c => `<strong>${fmtEur(c.effective_price)}</strong>` + (c.price_financed ? ` (financiado: ${fmtEur(c.price_financed)})` : "") + (c._setenilEst ? `<br/><span class="muted-sm">≈ ${fmtEur(c._setenilEst)} puesto en Setenil</span>` : "")],
     ["Kilómetros", c => fmtKm(c.km)],
     ["Año", c => c.year || "N/D"],
     ["Motor / CV / DGT", c => `${esc(c.fuel || "-")} · ${c.power_hp || "?"} CV · Etiqueta ${esc(c.dgt_label || "?")}`],
@@ -717,7 +760,7 @@ function resetFilters() {
   ["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller"].forEach(id => {
     document.getElementById(id).value = "";
   });
-  ["f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
+  ["f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
     document.getElementById(id).checked = false;
   });
   document.getElementById("f-sort").value = "score";
@@ -765,7 +808,7 @@ document.querySelectorAll("#tabs .tab").forEach(btn => {
 });
 
 ["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller", "f-sort",
- "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
+ "f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
   document.getElementById(id).addEventListener("change", () => {
     if (id === "f-source") renderHeaderAndSources();
     applyFiltersAndRender();
@@ -779,6 +822,4 @@ document.getElementById("f-q").addEventListener("input", () => {
 
 setViewMode("cards");
 loadAllData();
-if (MODE === "local") {
-  setInterval(loadAllData, 45000);
-}
+setInterval(loadAllData, MODE === "local" ? 45000 : 300000);

@@ -146,19 +146,22 @@ def _parse_coches_com_item(item: dict, links_map: dict[str, str]) -> RawListing 
 
 def fetch_coches_com(settings: Settings, max_pages: int = 3) -> list[RawListing]:
     results: dict[str, RawListing] = {}
+    urls = [
+        f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}&page={p}"
+        for p in range(1, max_pages + 1)
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/coches-automaticos-en-malaga.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}",
+        f"{BASE_URL}/coches-segunda-mano/coches-automaticos-en-sevilla.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}",
+    ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        for page in range(1, max_pages + 1):
-            url = (
-                f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm"
-                f"?precio_hasta={settings.exception_max_price_eur}"
-                f"&km_hasta={settings.exception_max_km}"
-                f"&page={page}"
-            )
+        for url in urls:
             resp = client.get(url)
+            if resp.status_code == 404:
+                continue
             resp.raise_for_status()
             m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
             if not m:
-                break
+                continue
             links_map = _extract_links_map(resp.text)
             data = json.loads(m.group(1))
             cl = (
@@ -168,10 +171,10 @@ def fetch_coches_com(settings: Settings, max_pages: int = 3) -> list[RawListing]
                 .get("classifiedList", [])
             )
             if not cl:
-                break
+                continue
             for item in cl:
                 parsed = _parse_coches_com_item(item, links_map)
                 if parsed:
                     results[parsed.external_id] = parsed
-            time.sleep(0.4)
+            time.sleep(0.35)
     return list(results.values())

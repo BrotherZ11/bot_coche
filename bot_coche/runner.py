@@ -27,6 +27,7 @@ from .scrapers.driveris import fetch_driveris
 from .scrapers.flexicar import fetch_flexicar
 from .scrapers.mp_automocion import fetch_mp_automocion
 from .scrapers.ocasionplus import fetch_ocasionplus
+from .scrapers.syrsa_yamovil import fetch_syrsa_yamovil
 from .scrapers.wallapop import fetch_wallapop
 from .scrapers.web_discovery import fetch_web_discovery
 
@@ -37,6 +38,7 @@ SCRAPER_REGISTRY: dict[str, Callable[[Settings], list[RawListing]]] = {
     "autocasion": fetch_autocasion,
     "mp_automocion": fetch_mp_automocion,
     "andalucia_dealers": fetch_andalucia_dealers,
+    "syrsa_yamovil": fetch_syrsa_yamovil,
     "ocasionplus": fetch_ocasionplus,
     "clicars": fetch_clicars,
     "flexicar": fetch_flexicar,
@@ -169,25 +171,53 @@ def run_scan(
 
     # Registrar ejecuciones exitosas en source_runs
     now_iso = utc_now_iso()
+    ok_sources = 0
     for src, st in source_stats.items():
         if st["status"] == "ok":
+            ok_sources += 1
             db.record_source_run(src, now_iso, now_iso, "ok", st["found"], st["new"], "")
+
+    if ok_sources >= 3:
+        db.prune_stale_listings(max_age_days=7)
+
+    top10_rows = db.get_listings(tab="ranking", limit=10)
+    rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}
 
     if send_notifications and notifier.is_configured and pending_new_notify:
         if was_empty:
-            top_rows = db.get_listings(tab="ranking", limit=5)
-            if notifier.send_initial_digest(top_rows):
-                notified = len(top_rows)
-                for r in top_rows:
+            if notifier.send_top10_ranking(
+                top10_rows,
+                highlight_ids=set(rank_by_id.keys()),
+                dashboard_url=settings.dashboard_public_url,
+            ):
+                notified = len(top10_rows)
+                for r in top10_rows:
                     db.mark_notified(int(r["id"]), r.get("effective_price"))
         else:
             # Limitar a max 8 alertas por ciclo para no inundar el movil
             pending_new_notify.sort(key=lambda x: int(x[0].get("score") or 0), reverse=True)
+            entered_top10_ids: set[int] = set()
             for row, drop_delta in pending_new_notify[:8]:
+                rid = int(row["id"])
                 reason = "price_drop" if drop_delta > 0 else "new"
-                if notifier.send_listing_alert(row, reason=reason, price_drop_delta=drop_delta):
+                rank_pos = rank_by_id.get(rid)
+                if notifier.send_listing_alert(
+                    row,
+                    reason=reason,
+                    price_drop_delta=drop_delta,
+                    rank_pos=rank_pos,
+                ):
                     notified += 1
-                    db.mark_notified(int(row["id"]), row.get("effective_price"))
+                    db.mark_notified(rid, row.get("effective_price"))
+                    if rank_pos is not None:
+                        entered_top10_ids.add(rid)
+
+            if entered_top10_ids:
+                notifier.send_top10_ranking(
+                    top10_rows,
+                    highlight_ids=entered_top10_ids,
+                    dashboard_url=settings.dashboard_public_url,
+                )
 
     if export_static:
         export_static_ranking(db, settings)

@@ -19,7 +19,8 @@
       </div>
       <div class="actions">
         
-          <a class="btn btn-primary" href="https://github.com/BrotherZ11/bot_coche/actions/workflows/scan.yml" target="_blank" rel="noopener">🔄 Forzar escaneo en GitHub</a>
+          <button id="btn-refresh-static" class="btn btn-primary" onclick="refreshStaticData()">🔄 Actualizar datos</button>
+          <a class="btn" href="https://github.com/BrotherZ11/bot_coche/actions/workflows/scan.yml" target="_blank" rel="noopener">⚡ Escaneo en GitHub</a>
           <button class="btn" onclick="exportUserPrefs()">💾 Exportar favoritos</button>
           <label class="btn" style="cursor:pointer;">📂 Importar<input type="file" accept="application/json" hidden onchange="importUserPrefs(event)"/></label>
         
@@ -43,6 +44,7 @@
       <div class="tabs" id="tabs">
         <button class="tab active" data-tab="ranking">🏆 Ranking Top <span class="cnt" id="cnt-ranking">0</span></button>
         <button class="tab" data-tab="all">🌐 Todos los coches <span class="cnt" id="cnt-all">0</span></button>
+        <button class="tab" data-tab="new24">🆕 Nuevos 24h <span class="cnt" id="cnt-new24">0</span></button>
         <button class="tab" data-tab="budget">💶 En presupuesto <span class="cnt" id="cnt-budget">0</span></button>
         <button class="tab" data-tab="exceptions">⭐ Excepciones <span class="cnt" id="cnt-exceptions">0</span></button>
         <button class="tab" data-tab="andalucia">📍 Andalucía <span class="cnt" id="cnt-andalucia">0</span></button>
@@ -116,6 +118,7 @@
       </div>
 
       <div class="toggles-row">
+        <label class="check"><input type="checkbox" id="f-peninsula"/> 🇪🇸 Solo Península</label>
         <label class="check"><input type="checkbox" id="f-cash"/> 💵 Solo contado confirmado</label>
         <label class="check"><input type="checkbox" id="f-cam"/> 📷 Con cámara</label>
         <label class="check"><input type="checkbox" id="f-scr"/> 📱 Con pantalla / CarPlay</label>

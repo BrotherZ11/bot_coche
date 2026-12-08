@@ -52,7 +52,11 @@ class ScanCoordinator:
         self.is_scanning = True
         self.last_error = ""
         try:
-            summary = run_scan(self.settings, send_notifications=True, export_static=True)
+            summary = run_scan(
+                self.settings,
+                send_notifications=self.settings.send_telegram_in_local_server,
+                export_static=True,
+            )
             self.last_scan_at = utc_now_iso()
             self.last_summary = {
                 "total_raw": summary.total_raw,

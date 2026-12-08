@@ -60,6 +60,19 @@ MANUAL_ONLY_PATTERNS = (
 )
 
 
+NON_PENINSULA_EXCLUDED = {
+    "las palmas",
+    "santa cruz de tenerife",
+    "tenerife",
+    "gran canaria",
+    "lanzarote",
+    "fuerteventura",
+    "la palma",
+    "ceuta",
+    "melilla",
+}
+
+
 def _norm(text: str) -> str:
     return strip_accents(text or "").lower().strip()
 
@@ -120,6 +133,10 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     prov = normalize_province(city=raw.city, province=raw.province)
     if prov and not raw.province:
         raw.province = prov
+
+    prov_norm_check = _norm(raw.province or raw.city)
+    if prov_norm_check in NON_PENINSULA_EXCLUDED or any(np in _norm(raw.city) for np in NON_PENINSULA_EXCLUDED):
+        return None
 
     dgt = infer_dgt_label(raw.fuel, raw.year, raw.dgt_label)
     if dgt:
@@ -290,7 +307,16 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         if "e-tech" in combined_text or "hibrid" in _norm(raw.fuel) or "dsg" in combined_text:
             rel_score += 2
 
-    if "puretech" in combined_text or (
+    is_stellantis_hybrid_48v = (
+        any(b in model_norm for b in ("peugeot", "citroen", "opel", "ds ", "jeep", "fiat"))
+        and ("hybrid" in combined_text or "hibrid" in _norm(raw.fuel) or "edcs" in combined_text or "mhev" in combined_text)
+        and ((raw.year or 2024) >= 2024 or "edcs" in combined_text)
+    )
+
+    if is_stellantis_hybrid_48v:
+        rel_score += 1
+        pros.append("Cadena de distribución (Gen 3 Hybrid eDCS6)")
+    elif "puretech" in combined_text or (
         any(b in model_norm for b in ("peugeot", "citroen", "opel", "ds "))
         and re.search(r"\b1\.2\b", combined_text)
         and "gasolina" in _norm(raw.fuel or combined_text)
@@ -298,6 +324,10 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         rel_score -= 5
         has_critical_reliability_warning = True
         warnings.append("⚠️ Motor 1.2 PureTech (revisar historial de correa húmeda)")
+
+    if "ecoblue" in combined_text and "ford" in model_norm:
+        rel_score -= 3
+        warnings.append("⚠️ Motor Ford EcoBlue: revisar correa de distribución húmeda")
 
     if "powershift" in combined_text or (
         "ford" in model_norm and "ecoboost" in combined_text and (raw.year or 2019) < 2020
@@ -322,11 +352,15 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     # 6. UBICACION (0 - 8 pts)
     far_provinces = {
         "barcelona", "girona", "tarragona", "lleida", "guipuzcoa", "vizcaya", "alava",
-        "a coruna", "pontevedra", "asturias", "cantabria", "navarra", "baleares",
-        "las palmas", "santa cruz de tenerife", "lugo", "orense", "ourense", "huesca",
+        "a coruna", "pontevedra", "asturias", "cantabria", "navarra",
+        "lugo", "orense", "ourense", "huesca",
     }
     prov_norm = _norm(raw.province or raw.city)
-    if prov_norm in ("malaga", "cadiz"):
+    if prov_norm == "baleares":
+        loc_score = 0
+        val_score = max(0, val_score - 4)
+        warnings.append("🚢 Baleares: sumar ~600–900 € de transporte marítimo + difícil inspección")
+    elif prov_norm in ("malaga", "cadiz"):
         loc_score = 8
         pros.append(f"Muy cerca ({raw.city or raw.province})")
     elif prov_norm in ("sevilla", "cordoba", "granada"):
@@ -376,8 +410,8 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         raw=raw,
         score=total_score,
         score_breakdown=breakdown,
-        pros=pros[:5],
-        warnings=warnings[:5],
+        pros=pros[:8],
+        warnings=warnings[:6],
         is_exception=is_exception,
         exception_reason=exception_reason,
         exception_worthy=exception_worthy,

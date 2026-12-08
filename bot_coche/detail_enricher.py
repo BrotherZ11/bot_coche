@@ -26,6 +26,7 @@ ENRICHABLE_SOURCES = {
     "clicars",
     "mp_automocion",
     "andalucia_dealers",
+    "syrsa_yamovil",
 }
 
 

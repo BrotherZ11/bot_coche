@@ -20,13 +20,23 @@ def _fmt_km(val: int | None) -> str:
     return f"{val:,} km".replace(",", ".")
 
 
-def format_listing_caption(row: dict, reason: str = "new", price_drop_delta: int = 0) -> str:
+def format_listing_caption(
+    row: dict,
+    reason: str = "new",
+    price_drop_delta: int = 0,
+    rank_pos: int | None = None,
+) -> str:
     score = int(row.get("score") or 0)
     title = html.escape(str(row.get("title") or "Coche automático"))
     url = html.escape(str(row.get("url") or ""))
     source = html.escape(str(row.get("source") or "").upper())
 
-    if reason == "price_drop":
+    if rank_pos is not None and 1 <= rank_pos <= 10:
+        if reason == "price_drop":
+            header = f"🔥 <b>¡TOP 10 (#{rank_pos}) POR BAJADA (-{_fmt_eur(price_drop_delta)})!</b> · 🏆 <b>{score}/100</b>"
+        else:
+            header = f"🔥 <b>¡ENTRA EN EL TOP 10 (#{rank_pos})!</b> · 🏆 <b>{score}/100</b>"
+    elif reason == "price_drop":
         header = f"📉 <b>BAJADA DE PRECIO (-{_fmt_eur(price_drop_delta)})</b> · 🏆 <b>{score}/100</b>"
     elif row.get("is_exception"):
         exc = html.escape(str(row.get("exception_reason") or "Excepción destacada"))
@@ -79,6 +89,32 @@ def format_listing_caption(row: dict, reason: str = "new", price_drop_delta: int
     return "\n".join(lines)[:1020]
 
 
+def format_top10_ranking(
+    top10_rows: list[dict],
+    highlight_ids: set[int] | None = None,
+    dashboard_url: str = "",
+) -> str:
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    hl = highlight_ids or set()
+    lines = ["🏆 <b>RANKING ACTUAL — TOP 10 COCHES</b>", ""]
+    for idx, row in enumerate(top10_rows[:10], 1):
+        rid = int(row.get("id") or 0)
+        prefix = medals.get(idx, f"#{idx}")
+        new_mark = " 🆕" if rid in hl else ""
+        exc_mark = " ⭐" if row.get("is_exception") else ""
+        title = html.escape(str(row.get("title") or "Coche")[:65])
+        url = html.escape(str(row.get("url") or ""))
+        prov = html.escape(str(row.get("province") or row.get("city") or "España"))
+        lines.append(
+            f"{prefix}{new_mark} <b>[{row.get('score')}/100{exc_mark}]</b> <a href=\"{url}\">{title}</a>\n"
+            f"   💶 {_fmt_eur(row.get('effective_price'))} · {_fmt_km(row.get('km'))} · {row.get('year') or 'N/D'} · 📍 {prov}"
+        )
+    if dashboard_url:
+        lines.append("")
+        lines.append(f"📊 <a href=\"{html.escape(dashboard_url)}\">Abrir Dashboard Completo 24/7</a>")
+    return "\n".join(lines)[:4050]
+
+
 class TelegramNotifier:
     def __init__(self, token: str, chat_id: str):
         self.token = (token or "").strip()
@@ -107,10 +143,21 @@ class TelegramNotifier:
             )
             return resp.status_code == 200
 
-    def send_listing_alert(self, row: dict, reason: str = "new", price_drop_delta: int = 0) -> bool:
+    def send_listing_alert(
+        self,
+        row: dict,
+        reason: str = "new",
+        price_drop_delta: int = 0,
+        rank_pos: int | None = None,
+    ) -> bool:
         if not self.is_configured:
             return False
-        caption = format_listing_caption(row, reason=reason, price_drop_delta=price_drop_delta)
+        caption = format_listing_caption(
+            row,
+            reason=reason,
+            price_drop_delta=price_drop_delta,
+            rank_pos=rank_pos,
+        )
         img_url = str(row.get("image_url") or "").strip()
 
         with httpx.Client(timeout=15.0) as client:
@@ -136,6 +183,21 @@ class TelegramNotifier:
                 },
             )
             return resp.status_code == 200
+
+    def send_top10_ranking(
+        self,
+        top10_rows: list[dict],
+        highlight_ids: set[int] | None = None,
+        dashboard_url: str = "",
+    ) -> bool:
+        if not self.is_configured or not top10_rows:
+            return False
+        msg = format_top10_ranking(
+            top10_rows,
+            highlight_ids=highlight_ids,
+            dashboard_url=dashboard_url,
+        )
+        return self.send_text(msg)
 
     def send_initial_digest(self, top_rows: list[dict]) -> bool:
         if not self.is_configured or not top_rows:

@@ -232,3 +232,87 @@ def test_mg3_hybrid_penalties_and_yaris_comparison():
     sc_yaris = score_listing(yaris_malaga, s)
     assert sc_yaris is not None
     assert sc_yaris.score > sc_mg3.score
+
+
+def test_canary_exclusion_baleares_penalty_and_stellantis_edcs6():
+    s = Settings()
+
+    # Canarias debe rechazarse por trampa fiscal (IVA + DUA + barco)
+    canarias = RawListing(
+        source="autoscout24",
+        external_id="can-1",
+        url="https://example.com/can-1",
+        title="Skoda Scala Ambition DSG",
+        make="Skoda",
+        model="Scala",
+        year=2023,
+        km=40000,
+        effective_price=14490,
+        price_cash=14490,
+        province="Santa Cruz de Tenerife",
+    )
+    assert score_listing(canarias, s) is None
+
+    # Baleares debe penalizarse y mostrar advertencia de transporte maritimo
+    baleares = RawListing(
+        source="coches_com",
+        external_id="bal-1",
+        url="https://example.com/bal-1",
+        title="Toyota Yaris 120H 1.5 Active Plus",
+        make="Toyota",
+        model="Yaris",
+        year=2023,
+        km=63000,
+        effective_price=13490,
+        price_cash=13490,
+        fuel="Híbrido",
+        power_hp=116,
+        province="Baleares",
+    )
+    sc_bal = score_listing(baleares, s)
+    assert sc_bal is not None
+    assert sc_bal.score_breakdown["ubicacion"] == 0
+    assert any("Baleares" in w for w in sc_bal.warnings)
+
+    # Stellantis 1.2 Hybrid eDCS6 2025 lleva cadena (sin alerta de correa humeda PureTech)
+    peugeot_edcs = RawListing(
+        source="autoscout24",
+        external_id="p-edcs",
+        url="https://example.com/p-edcs",
+        title="Peugeot 208 1.2 100CV Style Hybrid eDCS6",
+        make="Peugeot",
+        model="208",
+        year=2025,
+        km=32000,
+        effective_price=13700,
+        price_cash=13700,
+        fuel="Híbrido",
+        power_hp=100,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc_edcs = score_listing(peugeot_edcs, s)
+    assert sc_edcs is not None
+    assert not any("PureTech" in w for w in sc_edcs.warnings)
+    assert any("Cadena de distribución" in p for p in sc_edcs.pros)
+
+    # Ford 2.0 EcoBlue debe incluir aviso de correa humeda
+    ecoblue = RawListing(
+        source="autoscout24",
+        external_id="f-eco",
+        url="https://example.com/f-eco",
+        title="Ford Focus 2.0 EcoBlue Titanium Aut. 150",
+        make="Ford",
+        model="Focus",
+        year=2020,
+        km=35000,
+        effective_price=12500,
+        price_cash=12500,
+        fuel="Diésel",
+        power_hp=150,
+        province="Madrid",
+    )
+    sc_eco = score_listing(ecoblue, s)
+    assert sc_eco is not None
+    assert any("EcoBlue" in w for w in sc_eco.warnings)

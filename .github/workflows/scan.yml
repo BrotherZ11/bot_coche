@@ -2,7 +2,7 @@ name: Escaneo Continuo de Coches (24/7)
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -42,6 +42,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PUBLIC_URL: https://brotherz11.github.io/bot_coche/
         run: python -m bot_coche.cli scan
 
       - name: Publicar ranking estatico actualizado (docs/)

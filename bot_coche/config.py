@@ -21,6 +21,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "si", "on")
+
+
 def _env_str(name: str, default: str = "") -> str:
     raw = os.getenv(name)
     return raw.strip() if raw is not None else default
@@ -50,6 +57,8 @@ class Settings:
     docs_dir: Path = BASE_DIR / "docs"
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8765
+    dashboard_public_url: str = "https://brotherz11.github.io/bot_coche/"
+    send_telegram_in_local_server: bool = False
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "Settings":
@@ -79,4 +88,6 @@ class Settings:
             docs_dir=BASE_DIR / "docs",
             dashboard_host=_env_str("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=_env_int("DASHBOARD_PORT", 8765),
+            dashboard_public_url=_env_str("DASHBOARD_PUBLIC_URL", "https://brotherz11.github.io/bot_coche/"),
+            send_telegram_in_local_server=_env_bool("SEND_TELEGRAM_IN_LOCAL_SERVER", False),
         )

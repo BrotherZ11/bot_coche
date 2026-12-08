@@ -131,3 +131,46 @@ def test_cash_price_not_overwritten_by_financed_duplicate(tmp_path):
     assert row["price_cash"] == 15990
     assert row["price_is_financed_only"] is False
     assert row["price_drop_eur"] == 0
+
+
+def test_prune_stale_listings(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "prune.db")
+
+    r_old = RawListing(
+        source="wallapop",
+        external_id="old-act",
+        url="https://example.com/old-act",
+        title="Seat Ibiza DSG",
+        make="SEAT",
+        model="Ibiza",
+        year=2020,
+        km=50000,
+        effective_price=13000,
+        price_cash=13000,
+        province="Málaga",
+    )
+    r_fav = RawListing(
+        source="wallapop",
+        external_id="old-fav",
+        url="https://example.com/old-fav",
+        title="Toyota Yaris Hybrid",
+        make="Toyota",
+        model="Yaris",
+        year=2021,
+        km=40000,
+        effective_price=14000,
+        price_cash=14000,
+        province="Málaga",
+    )
+    lid_old, _, _ = db.upsert_listing(score_listing(r_old, s))
+    lid_fav, _, _ = db.upsert_listing(score_listing(r_fav, s))
+    db.set_user_status(lid_fav, "favorite")
+
+    with db.connect() as conn:
+        conn.execute("UPDATE listings SET last_seen_at = '2026-01-01T00:00:00+00:00'")
+
+    pruned = db.prune_stale_listings(max_age_days=7)
+    assert pruned == 1
+    assert db.get_listing_by_id(lid_old)["user_status"] == "discarded"
+    assert db.get_listing_by_id(lid_fav)["user_status"] == "favorite"

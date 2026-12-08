@@ -133,12 +133,17 @@ def _parse_as24_listing(item: dict) -> RawListing | None:
 
 def fetch_autoscout24(settings: Settings, max_pages: int = 3) -> list[RawListing]:
     results: dict[str, RawListing] = {}
-    search_urls = [
-        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&sort=age&desc=1&page={{p}}",
+    urls_to_fetch = [
+        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&sort=age&desc=1&page={p}"
+        for p in range(1, max_pages + 1)
+    ] + [
+        # Busqueda dedicada en radio de 200 km alrededor de Ronda (29400) / Setenil / Malaga / Cadiz / Sevilla
+        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&zip=29400&zipr=200&sort=age&desc=1&page={p}"
+        for p in (1, 2)
+    ] + [
         f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom=2018&sort=price&desc=0&page=1",
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        urls_to_fetch = [search_urls[0].format(p=p) for p in range(1, max_pages + 1)] + [search_urls[1]]
         for url in urls_to_fetch:
             resp = client.get(url)
             resp.raise_for_status()
@@ -151,5 +156,5 @@ def fetch_autoscout24(settings: Settings, max_pages: int = 3) -> list[RawListing
                 parsed = _parse_as24_listing(item)
                 if parsed:
                     results[parsed.external_id] = parsed
-            time.sleep(0.4)
+            time.sleep(0.35)
     return list(results.values())

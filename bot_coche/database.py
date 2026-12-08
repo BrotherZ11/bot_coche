@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -542,6 +542,20 @@ class Database:
             item["price_history"] = history_map.get(int(item["id"]), [])
             items.append(item)
         return items
+
+    def prune_stale_listings(self, max_age_days: int = 7) -> int:
+        """Marca como descartados anuncios activos no vistos en >max_age_days (nunca toca favoritos)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).replace(microsecond=0).isoformat()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE listings
+                SET user_status = 'discarded'
+                WHERE user_status = 'active' AND last_seen_at < ?
+                """,
+                (cutoff,),
+            )
+            return cur.rowcount
 
     def get_stats(self) -> dict[str, Any]:
         with self.connect() as conn:

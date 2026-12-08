@@ -131,6 +131,9 @@ def fetch_autocasion(settings: Settings, max_pages: int = 4) -> list[RawListing]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls:
             resp = client.get(url)
+            if resp.status_code in (403, 429):
+                # Bloqueo anti-bot en IP de datacenter; salir limpiamente sin romper el escaneo
+                return list(results.values())
             resp.raise_for_status()
             for item in _parse_autocasion_page(resp.text):
                 if (item.effective_price or 0) <= settings.exception_max_price_eur:
