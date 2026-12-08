@@ -131,17 +131,20 @@ class TelegramNotifier:
     def send_text(self, text: str) -> bool:
         if not self.is_configured:
             return False
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"{self.base_url}/sendMessage",
-                json={
-                    "chat_id": self.chat_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": False,
-                },
-            )
-            return resp.status_code == 200
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(
+                    f"{self.base_url}/sendMessage",
+                    json={
+                        "chat_id": self.chat_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": False,
+                    },
+                )
+                return resp.status_code == 200
+        except Exception:
+            return False
 
     def send_listing_alert(
         self,
@@ -160,29 +163,35 @@ class TelegramNotifier:
         )
         img_url = str(row.get("image_url") or "").strip()
 
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=20.0) as client:
             if img_url.startswith("http"):
+                try:
+                    resp = client.post(
+                        f"{self.base_url}/sendPhoto",
+                        json={
+                            "chat_id": self.chat_id,
+                            "photo": img_url,
+                            "caption": caption,
+                            "parse_mode": "HTML",
+                        },
+                    )
+                    if resp.status_code == 200:
+                        return True
+                except Exception:
+                    pass
+            try:
                 resp = client.post(
-                    f"{self.base_url}/sendPhoto",
+                    f"{self.base_url}/sendMessage",
                     json={
                         "chat_id": self.chat_id,
-                        "photo": img_url,
-                        "caption": caption,
+                        "text": caption,
                         "parse_mode": "HTML",
+                        "disable_web_page_preview": False,
                     },
                 )
-                if resp.status_code == 200:
-                    return True
-            resp = client.post(
-                f"{self.base_url}/sendMessage",
-                json={
-                    "chat_id": self.chat_id,
-                    "text": caption,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": False,
-                },
-            )
-            return resp.status_code == 200
+                return resp.status_code == 200
+            except Exception:
+                return False
 
     def send_top10_ranking(
         self,

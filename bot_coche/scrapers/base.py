@@ -151,7 +151,10 @@ def normalize_province(city: str = "", province: str = "", zip_code: str = "") -
         if pref in ZIP_PREFIX_TO_PROVINCE:
             return ZIP_PREFIX_TO_PROVINCE[pref]
 
-    return (province or city or "").strip().title()
+    raw_fallback = (province or city or "").strip()
+    if len(raw_fallback) > 45:
+        return ""
+    return raw_fallback.title()
 
 
 def is_andalusia(province: str = "", city: str = "") -> bool:
