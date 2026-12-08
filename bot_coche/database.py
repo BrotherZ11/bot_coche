@@ -544,9 +544,17 @@ class Database:
         return items
 
     def prune_stale_listings(self, max_age_days: int = 7) -> int:
-        """Marca como descartados anuncios activos no vistos en >max_age_days (nunca toca favoritos)."""
+        """Marca como descartados anuncios activos no vistos en >max_age_days y limpia excluidos fiscales heredados."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).replace(microsecond=0).isoformat()
         with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE listings
+                SET user_status = 'discarded'
+                WHERE user_status != 'discarded'
+                  AND lower(province) IN ('las palmas', 'santa cruz de tenerife', 'ceuta', 'melilla')
+                """
+            )
             cur = conn.execute(
                 """
                 UPDATE listings
