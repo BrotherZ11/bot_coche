@@ -81,6 +81,12 @@ def test_extract_cash_and_financed_prices():
     assert is_explicitly_automatic_text("Renault Kadjar 1.5DCI 6 velocidades Encendido automático de faros Climatizador automático") is False
     assert is_explicitly_automatic_text("Toyota Auris 1.8Hybrid Automático e-CVT Encendido automático") is True
 
+    from bot_coche.scrapers.base import is_manual_car
+
+    assert is_manual_car("Renault Captur II+Navegacion", "", "Automático", "Coche con cambio manual de 6 velocidades") is True
+    assert is_manual_car("Ford Kuga 2017", "", "Automático", "Transmisión manual, muy cuidado") is True
+    assert is_manual_car("Toyota Yaris 120H", "", "Automático", "Incluye modo manual con levas y manual de usuario") is False
+
     # AutoScout24 con precio sospechoso financiado sin texto al contado
     from bot_coche.scrapers.autoscout24 import _parse_as24_listing
 

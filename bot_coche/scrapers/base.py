@@ -279,6 +279,68 @@ def has_explicit_cash_mention(text: str) -> bool:
     return bool(re.search(r"\b(?:al\s*)?contado\b|\bsin\s*financiar\b", low))
 
 
+def is_manual_car(
+    title: str,
+    version: str = "",
+    transmission: str = "",
+    description: str = "",
+) -> bool:
+    """Detecta de forma estricta si un anuncio corresponde a un coche manual."""
+    t_norm = strip_accents(transmission or "").lower().strip()
+    if t_norm and ("manual" in t_norm and "auto" not in t_norm):
+        return True
+
+    # Limpiar menciones inocuas en descripciones de coches automaticos
+    innocuous = (
+        r"\bmodo\s+manual\b",
+        r"\bsecuencial\s+manual\b",
+        r"\bcambio\s+manual\s+con\s+levas\b",
+        r"\bmanual\s+de\s+(?:usuario|instrucciones|propietario|servicio)\b",
+        r"\blibro\s+manual\b",
+        r"\bfreno\s+(?:de\s+mano\s+)?manual\b",
+        r"\baire\s+acondicionado\s+manual\b",
+        r"\bclimatizador\s+manual\b",
+        r"\basientos?\s+manual(?:es)?\b",
+        r"\bregulaci[oó]n\s+manual\b",
+        r"\bport[oó]n\s+manual\b",
+    )
+    tv_norm = strip_accents(f"{title} {version}").lower()
+    desc_clean = strip_accents(description or "").lower()
+    for pat in innocuous:
+        desc_clean = re.sub(pat, " ", desc_clean)
+
+    auto_markers = (
+        r"\b(?:cambio\s+automatico|transmision\s+automatica|automatic[oa]|dsg\d?|dct|cvt|e-cvt|"
+        r"eat[68]|tiptronic|s-?tronic|7g-?dct|steptronic|edcs\d?|powershift|multitronic|"
+        r"e-tech|hybrid\+?|hibrido|100%\s*electrico|vehiculo\s+electrico)\b"
+    )
+    if re.search(r"\bmanual\b", tv_norm) and not re.search(auto_markers, tv_norm):
+        return True
+
+    combined = f"{tv_norm} {desc_clean}"
+    explicit_manual_pats = (
+        r"\bcambio\s+manual\b",
+        r"\btransmision\s+manual\b",
+        r"\bcaja\s+(?:de\s+cambios\s+)?manual\b",
+        r"\bmanual\s+de\s+[56]\s*(?:vel(?:ocidades)?|marchas)\b",
+        r"\b[56]\s*(?:velocidades|marchas)\s+manual\b",
+        r"\bversion\s+manual\b",
+    )
+    if any(re.search(p, combined) for p in explicit_manual_pats):
+        # Si en titulo/version no confirma caja automatica real, rechazar
+        if not re.search(
+            r"\b(?:dsg\d?|dct|cvt|e-cvt|eat[68]|tiptronic|s-?tronic|7g-?dct|steptronic|edcs\d?|cambio\s+automatico|transmision\s+automatica)\b",
+            tv_norm,
+        ):
+            return True
+
+    # Si dice "6 velocidades" / "5 velocidades" en titulo/descripcion sin ningun marcador de automatico real
+    if re.search(r"\b[56]\s*(?:velocidades|marchas)\b", combined) and not re.search(auto_markers, combined):
+        return True
+
+    return False
+
+
 def is_explicitly_automatic_text(text: str) -> bool:
     """Detecta transmision automatica real ignorando extras como luces/clima/freno automatico."""
     low = strip_accents(text or "").lower()

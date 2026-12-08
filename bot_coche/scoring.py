@@ -10,6 +10,7 @@ from .scrapers.base import (
     has_no_financing_obligation,
     infer_dgt_label,
     is_andalusia,
+    is_manual_car,
     normalize_province,
     strip_accents,
 )
@@ -60,17 +61,17 @@ MANUAL_ONLY_PATTERNS = (
 )
 
 
-NON_PENINSULA_EXCLUDED = {
-    "las palmas",
-    "santa cruz de tenerife",
+NON_PENINSULA_SUBSTRINGS = (
+    "palmas",
     "tenerife",
     "gran canaria",
     "lanzarote",
     "fuerteventura",
     "la palma",
+    "canarias",
     "ceuta",
     "melilla",
-}
+)
 
 
 def _norm(text: str) -> str:
@@ -78,14 +79,7 @@ def _norm(text: str) -> str:
 
 
 def _is_manual_rejected(raw: RawListing) -> bool:
-    t = _norm(raw.transmission)
-    if t and ("manual" in t and "auto" not in t):
-        return True
-    title_low = _norm(raw.title)
-    if any(re.search(p, title_low) for p in MANUAL_ONLY_PATTERNS):
-        if "automatico" not in title_low and "dsg" not in title_low:
-            return True
-    return False
+    return is_manual_car(raw.title, raw.version, raw.transmission, raw.description)
 
 
 def _is_damaged(raw: RawListing) -> bool:
@@ -134,8 +128,9 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     if prov and not raw.province:
         raw.province = prov
 
-    prov_norm_check = _norm(raw.province or raw.city)
-    if prov_norm_check in NON_PENINSULA_EXCLUDED or any(np in _norm(raw.city) for np in NON_PENINSULA_EXCLUDED):
+    prov_norm_check = _norm(raw.province)
+    city_norm_check = _norm(raw.city)
+    if any(sub in prov_norm_check or sub in city_norm_check for sub in NON_PENINSULA_SUBSTRINGS):
         return None
 
     dgt = infer_dgt_label(raw.fuel, raw.year, raw.dgt_label)

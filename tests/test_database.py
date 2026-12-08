@@ -174,3 +174,62 @@ def test_prune_stale_listings(tmp_path):
     assert pruned == 1
     assert db.get_listing_by_id(lid_old)["user_status"] == "discarded"
     assert db.get_listing_by_id(lid_fav)["user_status"] == "favorite"
+
+
+def test_fleet_clone_dedup_and_clean_db(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "fleet.db")
+
+    # Dos clones de flota del mismo coche/concesionario/precio con distinto km (63k y 85k)
+    y1 = RawListing(
+        source="coches_com",
+        external_id="cc-y1",
+        url="https://www.coches.com/y1",
+        title="Toyota Yaris 120H 1.5 Active Plus",
+        make="Toyota",
+        model="Yaris",
+        year=2023,
+        km=63728,
+        effective_price=13490,
+        price_cash=13490,
+        fuel="Híbrido",
+        power_hp=116,
+        province="Baleares",
+    )
+    y2 = RawListing(
+        source="coches_com",
+        external_id="cc-y2",
+        url="https://www.coches.com/y2",
+        title="Toyota Yaris 120H 1.5 Active Plus",
+        make="Toyota",
+        model="Yaris",
+        year=2023,
+        km=85500,
+        effective_price=13490,
+        price_cash=13490,
+        fuel="Híbrido",
+        power_hp=116,
+        province="Baleares",
+    )
+    lid1, is_new1, _ = db.upsert_listing(score_listing(y1, s))
+    lid2, is_new2, _ = db.upsert_listing(score_listing(y2, s))
+    assert is_new1 is True
+    assert is_new2 is False
+    assert lid2 == lid1
+
+    # Insertar manualmente en SQL filas heredadas: 1 manual + 1 "Palmas, Las" + 2 duplicados
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO listings (source, external_id, fingerprint, url, title, make, model, year, km, effective_price, province, description, score, first_seen_at, last_seen_at)
+            VALUES ('wallapop', 'man-1', 'x1', 'https://example.com/man', 'Ford Kuga 2017', 'Ford', 'Kuga', 2017, 85000, 14000, 'Sevilla', 'Cambio manual 6 vel', 60, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'),
+                   ('coches_com', 'pal-1', 'x2', 'https://example.com/pal', 'DS DS3 Crossback', 'DS', 'DS3', 2022, 72000, 12900, 'Palmas, Las', '', 70, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')
+            """
+        )
+
+    res = db.deduplicate_and_clean_db()
+    assert res["removed_manual"] == 1
+    assert res["removed_non_peninsula"] == 1
+    all_rows = db.get_all_listings_for_export()
+    assert len(all_rows) == 1
+    assert any(a["url"] == "https://www.coches.com/y2" for a in all_rows[0]["alt_urls"])

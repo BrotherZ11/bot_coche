@@ -11,6 +11,30 @@ from pathlib import Path
 from typing import Any
 
 from .models import RawListing, ScoredListing
+from .scrapers.base import is_manual_car
+
+MAKE_ALIASES = {
+    "vw": "volkswagen",
+    "volkswagen": "volkswagen",
+    "mercedesbenz": "mercedes",
+    "mercedes": "mercedes",
+    "citroen": "citroen",
+    "skoda": "skoda",
+    "ssangyong": "ssangyong",
+    "lynkco": "lynkco",
+}
+
+NON_PENINSULA_SUBSTRINGS = (
+    "palmas",
+    "tenerife",
+    "gran canaria",
+    "lanzarote",
+    "fuerteventura",
+    "la palma",
+    "canarias",
+    "ceuta",
+    "melilla",
+)
 
 
 def utc_now_iso() -> str:
@@ -22,21 +46,48 @@ def _strip_accents(text: str) -> str:
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
+def canonical_make_model(make: str, model: str, title: str) -> tuple[str, str]:
+    """Normaliza marca y modelo eliminando alias, anos y duplicaciones de marca."""
+    title_clean = re.sub(r"^[¡!¿?\s]*(?:s[oó]lo|oferta|ocasi[oó]n)?\s*(?:\d[\d.]*\s*km[!¡\s]*)?", "", _strip_accents(title).lower()).strip()
+    tokens = re.findall(r"[a-z0-9]+", title_clean)
+
+    m_raw = re.sub(r"[^a-z0-9]", "", _strip_accents(make).lower())
+    if not m_raw and tokens:
+        m_raw = tokens[0]
+    make_c = MAKE_ALIASES.get(m_raw, m_raw)
+
+    mod_raw = _strip_accents(model or "").lower()
+    # Quitar anos (2014..2027) y tokens iguales a la marca del modelo
+    mod_tokens = [
+        t for t in re.findall(r"[a-z0-9]+", mod_raw)
+        if not re.fullmatch(r"20[12]\d", t) and t != make_c and t != m_raw
+    ]
+    if not mod_tokens and len(tokens) > 1:
+        for t in tokens[1:]:
+            if not re.fullmatch(r"20[12]\d", t) and t != make_c and t != m_raw:
+                mod_tokens.append(t)
+                break
+    mod_c = "".join(mod_tokens)
+    # Casos como "ds3" cuando marca es "ds" -> "3", "mg3" cuando marca es "mg" -> "3"
+    if make_c and mod_c.startswith(make_c) and len(mod_c) > len(make_c):
+        mod_c = mod_c[len(make_c):]
+    return make_c or "unknown", mod_c or "car"
+
+
+def extract_dealer_ref(description: str) -> str:
+    m = re.search(r"\bref\.?\s*[:#]?\s*(\d{6,})\b", description or "", re.I)
+    return m.group(1) if m else ""
+
+
 def compute_fingerprint(raw: RawListing) -> str:
     """Genera huella para detectar el mismo vehiculo publicado en varias webs."""
-    make = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.make).lower())
-    model = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.model).lower())
-    if not make or not model:
-        tokens = re.findall(r"[a-z0-9]+", _strip_accents(raw.title).lower())
-        make = make or (tokens[0] if tokens else "unknown")
-        model = model or (tokens[1] if len(tokens) > 1 else "car")
-
+    make_c, mod_c = canonical_make_model(raw.make, raw.model, raw.title)
     year = str(raw.year or 0)
     if raw.km is not None:
-        km_bucket = str((raw.km // 1000) * 1000)
-        return f"{make}|{model}|{year}|{km_bucket}"
+        km_bucket = str((raw.km // 2000) * 2000)
+        return f"{make_c}|{mod_c}|{year}|{km_bucket}"
     prov = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.province or raw.city).lower())[:12]
-    return f"{make}|{model}|{year}|na|{prov}"
+    return f"{make_c}|{mod_c}|{year}|na|{prov}"
 
 
 class Database:
@@ -156,11 +207,35 @@ class Database:
                 (raw.source, raw.external_id),
             ).fetchone()
 
-            if existing is None and raw.make and raw.model and raw.year:
+            if existing is None:
+                dealer_ref = extract_dealer_ref(raw.description)
+                if dealer_ref:
+                    existing = conn.execute(
+                        "SELECT * FROM listings WHERE description LIKE ? LIMIT 1",
+                        (f"%{dealer_ref}%",),
+                    ).fetchone()
+
+            if existing is None and raw.year:
                 existing = conn.execute(
                     "SELECT * FROM listings WHERE fingerprint = ? LIMIT 1",
                     (fp,),
                 ).fetchone()
+
+            # Deteccion de clones de flota en la misma plataforma/provincia y mismo precio (~300 EUR)
+            if existing is None and raw.year and price:
+                make_c, mod_c = canonical_make_model(raw.make, raw.model, raw.title)
+                prov_norm = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.province or "").lower())
+                same_src_rows = conn.execute(
+                    "SELECT * FROM listings WHERE source = ? AND year = ? AND user_status != 'discarded'",
+                    (raw.source, raw.year),
+                ).fetchall()
+                for cand in same_src_rows:
+                    c_make, c_mod = canonical_make_model(cand["make"], cand["model"], cand["title"])
+                    c_prov = re.sub(r"[^a-z0-9]", "", _strip_accents(cand["province"] or "").lower())
+                    c_price = cand["effective_price"] or cand["price_listed"]
+                    if c_make == make_c and c_mod == mod_c and c_prov == prov_norm and c_price and abs(c_price - price) <= 300:
+                        existing = cand
+                        break
 
             if existing is None:
                 cur = conn.execute(
@@ -544,17 +619,9 @@ class Database:
         return items
 
     def prune_stale_listings(self, max_age_days: int = 7) -> int:
-        """Marca como descartados anuncios activos no vistos en >max_age_days y limpia excluidos fiscales heredados."""
+        """Marca como descartados anuncios activos no vistos en >max_age_days."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).replace(microsecond=0).isoformat()
         with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE listings
-                SET user_status = 'discarded'
-                WHERE user_status != 'discarded'
-                  AND lower(province) IN ('las palmas', 'santa cruz de tenerife', 'ceuta', 'melilla')
-                """
-            )
             cur = conn.execute(
                 """
                 UPDATE listings
@@ -564,6 +631,134 @@ class Database:
                 (cutoff,),
             )
             return cur.rowcount
+
+    def deduplicate_and_clean_db(self) -> dict[str, int]:
+        """Elimina manuales colados, excluidos de Canarias/Ceuta/Melilla y fusiona duplicados/clones de flota."""
+        removed_manual = 0
+        removed_non_peninsula = 0
+        merged_dupes = 0
+
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM listings").fetchall()
+            to_delete_ids: set[int] = set()
+
+            for r in rows:
+                if r["user_status"] == "favorite":
+                    continue
+                prov_l = _strip_accents(r["province"] or "").lower()
+                city_l = _strip_accents(r["city"] or "").lower()
+                if any(sub in prov_l or sub in city_l for sub in NON_PENINSULA_SUBSTRINGS):
+                    to_delete_ids.add(int(r["id"]))
+                    removed_non_peninsula += 1
+                    continue
+                if is_manual_car(r["title"], r["version"] or "", r["transmission"] or "", r["description"] or ""):
+                    to_delete_ids.add(int(r["id"]))
+                    removed_manual += 1
+
+            if to_delete_ids:
+                conn.executemany("DELETE FROM listings WHERE id = ?", [(i,) for i in to_delete_ids])
+
+            # Recargar activos para fusionar duplicados y clones de flota
+            active_rows = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM listings WHERE user_status != 'discarded'").fetchall()
+            ]
+
+            def _winner_key(row: dict[str, Any]) -> tuple:
+                return (
+                    1 if row["user_status"] == "favorite" else 0,
+                    1 if not row["price_is_financed_only"] else 0,
+                    int(row["score"] or 0),
+                    -(int(row["km"]) if row["km"] is not None else 999999),
+                    -(int(row["effective_price"]) if row["effective_price"] is not None else 999999),
+                )
+
+            def _merge_group(group: list[dict[str, Any]]) -> None:
+                nonlocal merged_dupes
+                if len(group) < 2:
+                    return
+                group_sorted = sorted(group, key=_winner_key, reverse=True)
+                winner = group_sorted[0]
+                winner_id = int(winner["id"])
+                alt_urls: list[dict[str, str]] = json.loads(winner.get("alt_urls_json") or "[]")
+                known_urls = {winner["url"]} | {a.get("url") for a in alt_urls if a.get("url")}
+
+                for loser in group_sorted[1:]:
+                    lid = int(loser["id"])
+                    if lid == winner_id:
+                        continue
+                    if loser["url"] not in known_urls:
+                        alt_urls.append({"source": loser["source"], "url": loser["url"]})
+                        known_urls.add(loser["url"])
+                    for la in json.loads(loser.get("alt_urls_json") or "[]"):
+                        if la.get("url") and la["url"] not in known_urls:
+                            alt_urls.append(la)
+                            known_urls.add(la["url"])
+                    conn.execute("DELETE FROM listings WHERE id = ?", (lid,))
+                    merged_dupes += 1
+
+                conn.execute(
+                    "UPDATE listings SET alt_urls_json = ? WHERE id = ?",
+                    (json.dumps(alt_urls, ensure_ascii=False), winner_id),
+                )
+
+            # Pasada 1: mismo (make_c, model_c, year, km_bucket_2000) entre cualquier web
+            fp_groups: dict[str, list[dict[str, Any]]] = {}
+            for row in active_rows:
+                if row["year"] and row["km"] is not None:
+                    mk, md = canonical_make_model(row["make"], row["model"], row["title"])
+                    key = f"{mk}|{md}|{row['year']}|{(int(row['km']) // 2000) * 2000}"
+                    fp_groups.setdefault(key, []).append(row)
+            for grp in fp_groups.values():
+                _merge_group(grp)
+
+            # Pasada 2: mismo Ref de concesionario en descripcion
+            active_rows = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM listings WHERE user_status != 'discarded'").fetchall()
+            ]
+            ref_groups: dict[str, list[dict[str, Any]]] = {}
+            for row in active_rows:
+                ref = extract_dealer_ref(row.get("description") or "")
+                if ref:
+                    ref_groups.setdefault(ref, []).append(row)
+            for grp in ref_groups.values():
+                _merge_group(grp)
+
+            # Pasada 3: clones de flota en la misma plataforma + provincia + precio similar (<=300 EUR)
+            active_rows = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM listings WHERE user_status != 'discarded'").fetchall()
+            ]
+            fleet_buckets: dict[str, list[dict[str, Any]]] = {}
+            for row in active_rows:
+                price = row["effective_price"] or row["price_listed"]
+                if row["year"] and price:
+                    mk, md = canonical_make_model(row["make"], row["model"], row["title"])
+                    prov_n = re.sub(r"[^a-z0-9]", "", _strip_accents(row["province"] or "").lower())
+                    key = f"{row['source']}|{mk}|{md}|{row['year']}|{prov_n}"
+                    fleet_buckets.setdefault(key, []).append(row)
+
+            for grp in fleet_buckets.values():
+                if len(grp) < 2:
+                    continue
+                grp.sort(key=lambda r: int(r["effective_price"] or r["price_listed"] or 0))
+                cluster: list[dict[str, Any]] = [grp[0]]
+                for row in grp[1:]:
+                    p_prev = int(cluster[-1]["effective_price"] or cluster[-1]["price_listed"] or 0)
+                    p_curr = int(row["effective_price"] or row["price_listed"] or 0)
+                    if abs(p_curr - p_prev) <= 300:
+                        cluster.append(row)
+                    else:
+                        _merge_group(cluster)
+                        cluster = [row]
+                _merge_group(cluster)
+
+        return {
+            "removed_manual": removed_manual,
+            "removed_non_peninsula": removed_non_peninsula,
+            "merged_dupes": merged_dupes,
+        }
 
     def get_stats(self) -> dict[str, Any]:
         with self.connect() as conn:

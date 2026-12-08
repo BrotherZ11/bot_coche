@@ -180,6 +180,8 @@ def run_scan(
     if ok_sources >= 3:
         db.prune_stale_listings(max_age_days=7)
 
+    db.deduplicate_and_clean_db()
+
     top10_rows = db.get_listings(tab="ranking", limit=10)
     rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}
 
@@ -199,16 +201,19 @@ def run_scan(
             entered_top10_ids: set[int] = set()
             for row, drop_delta in pending_new_notify[:8]:
                 rid = int(row["id"])
+                fresh_row = db.get_listing_by_id(rid)
+                if not fresh_row or fresh_row.get("user_status") == "discarded":
+                    continue
                 reason = "price_drop" if drop_delta > 0 else "new"
                 rank_pos = rank_by_id.get(rid)
                 if notifier.send_listing_alert(
-                    row,
+                    fresh_row,
                     reason=reason,
                     price_drop_delta=drop_delta,
                     rank_pos=rank_pos,
                 ):
                     notified += 1
-                    db.mark_notified(rid, row.get("effective_price"))
+                    db.mark_notified(rid, fresh_row.get("effective_price"))
                     if rank_pos is not None:
                         entered_top10_ids.add(rid)
 

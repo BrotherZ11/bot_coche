@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import httpx
 from bs4 import BeautifulSoup
@@ -59,9 +60,14 @@ def enrich_listings(listings: list[RawListing], settings: Settings) -> int:
                 if resp.status_code != 200:
                     continue
                 soup = BeautifulSoup(resp.text, "lxml")
-                for tag in soup(["script", "style", "noscript"]):
+                for tag in soup(["script", "style", "noscript", "header", "footer", "nav"]):
                     tag.decompose()
                 page_text = soup.get_text(" ", strip=True)
+
+                if re.search(r"(?:transmisi[oó]n|cambio|caja(?:\s+de\s+cambios)?)\s*[:\-|]?\s*manual\b", page_text[:5000], re.I):
+                    if not re.search(r"(?:transmisi[oó]n|cambio)\s*[:\-|]?\s*autom[aá]tic", page_text[:5000], re.I):
+                        item.transmission = "Manual"
+                        continue
 
                 has_cam, has_scr, has_sen, tags = detect_equipment(page_text)
                 if has_cam or has_scr or has_sen:
