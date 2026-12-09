@@ -1,0 +1,148 @@
+name: Analizar y Añadir Coche por Enlace
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL del anuncio de coche"
+        required: true
+      title:
+        description: "Título/modelo manual (opcional si la web bloquea bots)"
+        required: false
+      price_cash:
+        description: "Precio al contado en € (opcional)"
+        required: false
+      km:
+        description: "Kilómetros (opcional)"
+        required: false
+      year:
+        description: "Año matriculación (opcional)"
+        required: false
+      province:
+        description: "Provincia (opcional)"
+        required: false
+      fuel:
+        description: "Combustible (Híbrido/Gasolina/Diésel, opcional)"
+        required: false
+
+concurrency:
+  group: car-scan
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pages: write
+  id-token: write
+
+jobs:
+  add_car:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.user.login == 'BrotherZ11' &&
+       (contains(github.event.issue.labels.*.name, 'add-car') || startsWith(github.event.issue.title, '[COCHE]')))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Restaurar base de datos previa
+        uses: actions/cache@v4
+        with:
+          path: data/bot_coche.db*
+          key: bot-coche-db-${{ github.run_id }}
+          restore-keys: |
+            bot-coche-db-
+
+      - name: Analizar enlace y actualizar ranking
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PUBLIC_URL: https://brotherz11.github.io/bot_coche/
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          INPUT_URL: ${{ github.event.inputs.url }}
+          INPUT_TITLE: ${{ github.event.inputs.title }}
+          INPUT_PRICE: ${{ github.event.inputs.price_cash }}
+          INPUT_KM: ${{ github.event.inputs.km }}
+          INPUT_YEAR: ${{ github.event.inputs.year }}
+          INPUT_PROVINCE: ${{ github.event.inputs.province }}
+          INPUT_FUEL: ${{ github.event.inputs.fuel }}
+        run: |
+          python - << 'EOF'
+          import os, subprocess
+          cmd = ["python", "-m", "bot_coche.cli", "add-url", "--notify", "--json-out", "analysis.json"]
+          if os.getenv("EVENT_NAME") == "issues":
+              cmd.append("--from-issue-env")
+          else:
+              cmd.append(os.getenv("INPUT_URL", ""))
+              for flag, envk in [
+                  ("--title", "INPUT_TITLE"),
+                  ("--price-cash", "INPUT_PRICE"),
+                  ("--km", "INPUT_KM"),
+                  ("--year", "INPUT_YEAR"),
+                  ("--province", "INPUT_PROVINCE"),
+                  ("--fuel", "INPUT_FUEL"),
+              ]:
+                  v = (os.getenv(envk) or "").strip()
+                  if v:
+                      cmd.extend([flag, v])
+          subprocess.run(cmd, check=False)
+          EOF
+
+      - name: Publicar ranking y watchlist actualizados
+        run: |
+          git config user.name "bot-coche-actions"
+          git config user.email "bot-coche@users.noreply.github.com"
+          git add data/watchlist.json docs/index.html docs/data.json docs/styles.css docs/app.js
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: añadir coche analizado manualmente"
+            git pull --rebase origin main || true
+            git push
+          fi
+
+      - name: Comentar y cerrar Issue
+        if: github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          python - << 'EOF'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("analysis.json").read_text(encoding="utf-8")) if Path("analysis.json").exists() else {}
+          if data.get("accepted") and data.get("item"):
+              it = data["item"]
+              rank = f"Puesto **#{data['rank_pos']}** de {data.get('total_ranking', '?')}" if data.get("rank_pos") else "Guardado en catálogo"
+              lines = [
+                  f"### ✅ Coche añadido al ranking · 🏆 **{it['score']}/100** ({rank})",
+                  f"**{it['title']}**",
+                  f"- Precio: **{it['effective_price']} €** | Km: **{it.get('km', 'N/D')}** | Año: **{it.get('year', 'N/D')}** | {it.get('fuel', '-') } | {it.get('province', 'España')}",
+              ]
+              if it.get("pros"):
+                  lines.append("- Ventajas: " + " · ".join(it["pros"]))
+              if it.get("warnings"):
+                  lines.append("- Avisos: " + " · ".join(it["warnings"]))
+              lines.append("\n📊 Ya está publicado en https://brotherz11.github.io/bot_coche/")
+          else:
+              reason = data.get("rejection_reason") or data.get("error") or "No encaja en los filtros."
+              lines = [
+                  "### ❌ No se pudo añadir al ranking",
+                  f"Motivo: {reason}",
+              ]
+          Path("comment.md").write_text("\n".join(lines), encoding="utf-8")
+          EOF
+          gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+          gh issue close "$ISSUE_NUMBER"

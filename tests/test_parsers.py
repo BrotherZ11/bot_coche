@@ -189,3 +189,76 @@ def test_normalize_fuel_seats_and_autoscout_comments_cash():
     assert is_manual_car("MG MG3 1.5 115CV Comfort MT", "", "Automático", "") is True
     assert is_manual_car("MG MG3 1.5 Comfort", "", "Automático", "Gasolina 115cv") is True
     assert is_manual_car("MG 3 1.5Hybrid+ 195cv", "", "Automático", "") is False
+
+
+def test_custom_watchlist_autoscout_overrides_and_diagnose():
+    import json
+    from bot_coche.config import Settings
+    from bot_coche.scrapers.custom_watchlist import (
+        apply_manual_overrides,
+        diagnose_rejection_reason,
+        parse_single_listing_html,
+    )
+
+    nd = {
+        "props": {
+            "pageProps": {
+                "listingDetails": {
+                    "id": "as-custom-1",
+                    "vehicle": {
+                        "make": "Toyota",
+                        "model": "Yaris",
+                        "modelVersionInput": "1.5 Hybrid Active",
+                        "transmissionType": "Automático",
+                        "mileageInKm": 41000,
+                        "firstRegistrationYear": 2022,
+                        "rawPowerInHp": 116,
+                        "fuelCategory": "Híbrido",
+                        "numberOfSeats": 5,
+                    },
+                    "prices": {"public": {"priceRaw": 12900}},
+                    "location": {"city": "Málaga", "zip": "29004"},
+                    "seller": {"type": "Dealer", "companyName": "Toyota Málaga"},
+                    "images": ["https://example.com/img.jpg"],
+                }
+            }
+        }
+    }
+    html = f"""
+    <html><head>
+    <script id="__NEXT_DATA__" type="application/json">{json.dumps(nd)}</script>
+    </head><body>
+    <h1>Toyota Yaris 1.5 Hybrid Active</h1>
+    <div>Comentarios Precio al contado: 14.500 euros Cámara trasera y pantalla táctil</div>
+    </body></html>
+    """
+    raw = parse_single_listing_html("https://www.autoscout24.es/anuncios/test-yaris", html)
+    assert raw is not None
+    assert raw.price_cash == 14500
+    assert raw.price_financed == 12900
+    assert raw.effective_price == 14500
+    assert raw.has_camera is True and raw.has_screen is True
+    assert raw.province == "Málaga"
+
+    # Simulacion web bloqueada (raw=None) completada con datos manuales
+    manual_raw = apply_manual_overrides(
+        None,
+        "https://www.coches.net/test-coche",
+        {"title": "Hyundai Kona 1.6 HEV", "price_cash": 14800, "km": 52000, "year": 2021, "province": "Cádiz", "fuel": "Híbrido", "has_camera": True},
+    )
+    assert manual_raw is not None
+    assert manual_raw.effective_price == 14800
+    assert manual_raw.dgt_label == "ECO"
+    assert manual_raw.has_camera is True
+
+    s = Settings()
+    assert "manual" in diagnose_rejection_reason(
+        apply_manual_overrides(manual_raw, manual_raw.url, {"title": "Seat Ibiza manual"}), s
+    ).lower()
+    assert "5 plazas" in diagnose_rejection_reason(
+        apply_manual_overrides(manual_raw, manual_raw.url, {"title": "Toyota Aygo X Cross"}), s
+    ).lower()
+    ev_short = apply_manual_overrides(manual_raw, manual_raw.url, {"title": "Renault Zoe R110", "fuel": "Eléctrico"})
+    assert "garaje" in diagnose_rejection_reason(ev_short, s).lower()
+    over_budget = apply_manual_overrides(manual_raw, manual_raw.url, {"title": "Toyota Yaris Hybrid", "price_cash": 17900, "fuel": "Híbrido"})
+    assert "supera" in diagnose_rejection_reason(over_budget, s).lower()

@@ -14,7 +14,7 @@ from .config import Settings
 from .database import Database, utc_now_iso
 from .detail_enricher import enrich_listings
 from .models import RawListing
-from .notifier import TelegramNotifier, should_notify_listing
+from .notifier import TelegramNotifier, format_url_analysis_reply, should_notify_listing
 from .scoring import score_listing
 from .scrapers.andalucia_dealers import fetch_andalucia_dealers
 from .scrapers.autocasion import fetch_autocasion
@@ -22,7 +22,7 @@ from .scrapers.autohero import fetch_autohero
 from .scrapers.autoscout24 import fetch_autoscout24
 from .scrapers.clicars import fetch_clicars
 from .scrapers.coches_com import fetch_coches_com
-from .scrapers.custom_watchlist import fetch_watchlist
+from .scrapers.custom_watchlist import analyze_and_save_url, fetch_watchlist
 from .scrapers.driveris import fetch_driveris
 from .scrapers.flexicar import fetch_flexicar
 from .scrapers.mp_automocion import fetch_mp_automocion
@@ -122,6 +122,18 @@ def run_scan(
     db = Database(settings.db_path)
     was_empty = db.count_listings() == 0
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+
+    if send_notifications and notifier.is_configured:
+        try:
+            last_upd = int(db.get_meta("telegram_last_update_id", "0") or 0)
+            incoming_urls, new_last = notifier.fetch_incoming_urls(last_upd)
+            if new_last > last_upd:
+                db.set_meta("telegram_last_update_id", str(new_last))
+            for in_url, _ in incoming_urls[:5]:
+                res = analyze_and_save_url(in_url, settings, db, save_to_watchlist=True)
+                notifier.send_text(format_url_analysis_reply(res, settings.dashboard_public_url))
+        except Exception:
+            pass
 
     selected_sources = sources or list(SCRAPER_REGISTRY.keys())
     all_raw: list[RawListing] = []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 import httpx
 
 from .config import Settings
@@ -87,6 +88,59 @@ def format_listing_caption(
 
     lines.append(f"🔗 <a href=\"{url}\">Ver anuncio original</a>")
     return "\n".join(lines)[:1020]
+
+
+def format_url_analysis_reply(result: dict, dashboard_url: str = "") -> str:
+    """Formatea la respuesta de Telegram al analizar un enlace enviado por el usuario."""
+    if result.get("accepted") and result.get("item"):
+        row = result["item"]
+        score = int(row.get("score") or 0)
+        title = html.escape(str(row.get("title") or "Coche"))
+        url = html.escape(str(row.get("url") or ""))
+        rank_pos = result.get("rank_pos")
+        total = result.get("total_ranking") or ""
+        if rank_pos:
+            pos_str = f"📊 Puesto <b>#{rank_pos}</b>" + (f" de {total}" if total else "")
+        elif row.get("is_exception"):
+            pos_str = f"⭐ Guardado en <b>Excepciones</b> ({html.escape(str(row.get('exception_reason') or '>15k€ / >100k km'))})"
+        else:
+            pos_str = "✅ Añadido al catálogo"
+
+        eff = _fmt_eur(row.get("effective_price"))
+        price_line = f"💶 <b>{eff}</b>"
+        if row.get("price_is_financed_only"):
+            price_line += " (⚠️ financiado)"
+        elif row.get("price_financed") and row.get("price_cash"):
+            price_line += f" al contado (financiado: {_fmt_eur(row.get('price_financed'))})"
+
+        loc = html.escape(", ".join(dict.fromkeys(p for p in (row.get("city"), row.get("province")) if p)) or "España")
+        lines = [
+            f"🔍 <b>ANÁLISIS COMPLETADO</b> · 🏆 <b>{score}/100</b>",
+            f"<b>{title}</b>",
+            pos_str,
+            price_line,
+            f"📅 {row.get('year') or 'N/D'} · 🛣 {_fmt_km(row.get('km'))} · ⛽ {html.escape(str(row.get('fuel') or 'N/D'))} · 🏷 {html.escape(str(row.get('dgt_label') or '?'))} · 📍 {loc}",
+        ]
+        if row.get("pros"):
+            lines.append("✅ " + html.escape(" | ".join(row["pros"][:3])))
+        if row.get("warnings"):
+            lines.append("⚠️ " + html.escape(" | ".join(row["warnings"][:3])))
+        if url:
+            lines.append(f"🔗 <a href=\"{url}\">Ver anuncio original</a>")
+        if dashboard_url:
+            lines.append(f"📊 <a href=\"{html.escape(dashboard_url)}\">Ver en Dashboard 24/7</a>")
+        return "\n".join(lines)[:4000]
+
+    reason = html.escape(str(result.get("rejection_reason") or result.get("error") or "No encaja en tus filtros."))
+    extracted = result.get("extracted") or {}
+    lines = ["❌ <b>ANUNCIO NO AÑADIDO AL RANKING</b>", f"Motivo: {reason}"]
+    if extracted.get("title"):
+        lines.append(
+            f"Detectado: <b>{html.escape(str(extracted['title']))}</b> · {_fmt_eur(extracted.get('effective_price'))} · {_fmt_km(extracted.get('km'))} · {extracted.get('year') or 'N/D'}"
+        )
+    if dashboard_url:
+        lines.append(f"💡 Si la web bloqueó la lectura, puedes meterlo en <a href=\"{html.escape(dashboard_url)}\">Dashboard 24/7 → Datos manuales</a>.")
+    return "\n".join(lines)[:4000]
 
 
 def format_top10_ranking(
@@ -226,6 +280,37 @@ class TelegramNotifier:
                 f"   💶 {_fmt_eur(row.get('effective_price'))} · {_fmt_km(row.get('km'))} · {row.get('year') or 'N/D'} · 📍 {prov}"
             )
         return self.send_text("\n".join(lines))
+
+    def fetch_incoming_urls(self, last_update_id: int = 0) -> tuple[list[tuple[str, str]], int]:
+        """Lee mensajes enviados por el usuario autorizado al bot buscando URLs de coches."""
+        if not self.is_configured:
+            return [], last_update_id
+        params: dict[str, int] = {"timeout": 0, "limit": 20}
+        if last_update_id > 0:
+            params["offset"] = last_update_id + 1
+        with httpx.Client(timeout=6.0) as client:
+            resp = client.get(f"{self.base_url}/getUpdates", params=params)
+            resp.raise_for_status()
+            data = resp.json()
+
+        max_id = last_update_id
+        found: list[tuple[str, str]] = []
+        seen_urls: set[str] = set()
+        for upd in data.get("result") or []:
+            uid = int(upd.get("update_id") or 0)
+            if uid > max_id:
+                max_id = uid
+            msg = upd.get("message") or {}
+            chat_id = str((msg.get("chat") or {}).get("id") or "")
+            if chat_id != self.chat_id:
+                continue
+            text = str(msg.get("text") or msg.get("caption") or "").strip()
+            for raw_u in re.findall(r"https?://[^\s<>\"']+", text):
+                u = raw_u.rstrip(".,);]")
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    found.append((u, text))
+        return found, max_id
 
     @staticmethod
     def detect_chat_id(token: str) -> list[dict]:

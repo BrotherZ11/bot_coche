@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+from pathlib import Path
+import re
 from rich.console import Console
 from rich.table import Table
 
 from .config import Settings
 from .database import Database
-from .notifier import TelegramNotifier
+from .notifier import TelegramNotifier, format_url_analysis_reply
 from .runner import SCRAPER_REGISTRY, export_static_ranking, run_scan
+from .scrapers.custom_watchlist import analyze_and_save_url
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
@@ -126,6 +131,113 @@ def _cmd_serve(_: argparse.Namespace) -> int:
     return 0
 
 
+def parse_issue_car_submission(issue_title: str, issue_body: str) -> tuple[str, dict]:
+    """Extrae URL y overrides tipo 'key: value' desde un Issue de GitHub o texto."""
+    combined = f"{issue_title or ''}\n{issue_body or ''}"
+    m_url = re.search(r"https?://[^\s<>\"']+", combined)
+    url = m_url.group(0).rstrip(".,);]") if m_url else ""
+    overrides: dict = {}
+    key_map = {
+        "title": "title",
+        "titulo": "title",
+        "price_cash": "price_cash",
+        "precio": "price_cash",
+        "contado": "price_cash",
+        "price_financed": "price_financed",
+        "financiado": "price_financed",
+        "km": "km",
+        "kilometros": "km",
+        "year": "year",
+        "ano": "year",
+        "año": "year",
+        "province": "province",
+        "provincia": "province",
+        "fuel": "fuel",
+        "combustible": "fuel",
+        "hp": "power_hp",
+        "cv": "power_hp",
+        "camera": "has_camera",
+        "camara": "has_camera",
+        "screen": "has_screen",
+        "pantalla": "has_screen",
+    }
+    for line in (issue_body or "").splitlines():
+        if ":" not in line:
+            continue
+        k_raw, v_raw = line.split(":", 1)
+        k_norm = k_raw.strip().lower()
+        v_clean = v_raw.strip()
+        if k_norm in key_map and v_clean:
+            dest = key_map[k_norm]
+            if dest in ("has_camera", "has_screen"):
+                overrides[dest] = v_clean.lower() in ("1", "true", "si", "sí", "yes")
+            else:
+                overrides[dest] = v_clean
+    return url, overrides
+
+
+def _cmd_add_url(args: argparse.Namespace) -> int:
+    settings = Settings.from_env()
+    db = Database(settings.db_path)
+    console = Console()
+
+    url = (args.url or "").strip()
+    overrides: dict = {}
+    if getattr(args, "from_issue_env", False):
+        parsed_url, parsed_ov = parse_issue_car_submission(
+            os.getenv("ISSUE_TITLE", ""),
+            os.getenv("ISSUE_BODY", ""),
+        )
+        url = url or parsed_url
+        overrides.update(parsed_ov)
+
+    for k, attr in (
+        ("title", "title"),
+        ("price_cash", "price_cash"),
+        ("price_financed", "price_financed"),
+        ("km", "km"),
+        ("year", "year"),
+        ("province", "province"),
+        ("fuel", "fuel"),
+        ("power_hp", "hp"),
+    ):
+        val = getattr(args, attr, None)
+        if val not in (None, ""):
+            overrides[k] = val
+    if args.camera:
+        overrides["has_camera"] = True
+    if args.screen:
+        overrides["has_screen"] = True
+
+    res = analyze_and_save_url(
+        url,
+        settings,
+        db,
+        overrides=overrides or None,
+        save_to_watchlist=not args.no_save,
+    )
+    if res.get("accepted"):
+        export_static_ranking(db, settings)
+        it = res["item"]
+        console.print(
+            f"[green]✅ Añadido al ranking:[/green] {it['title']} · "
+            f"[bold]{it['score']}/100[/bold] (Puesto #{res.get('rank_pos') or '?'}) · "
+            f"{it['effective_price']} €"
+        )
+    else:
+        console.print(f"[yellow]⚠️ No añadido:[/yellow] {res.get('rejection_reason') or res.get('error')}")
+
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if args.notify:
+        notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+        if notifier.is_configured:
+            notifier.send_text(format_url_analysis_reply(res, settings.dashboard_public_url))
+
+    return 0 if res.get("accepted") or res.get("saved") else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="bot_coche", description="Buscador continuo de coches automaticos")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -156,6 +268,24 @@ def main() -> int:
 
     p_exp = sub.add_parser("export-static", help="Regenera docs/index.html")
     p_exp.set_defaults(func=_cmd_export_static)
+
+    p_add = sub.add_parser("add-url", help="Analiza, valora y añade una URL concreta al ranking")
+    p_add.add_argument("url", nargs="?", default="", help="URL del anuncio a analizar")
+    p_add.add_argument("--title", default="")
+    p_add.add_argument("--price-cash", type=int, default=None)
+    p_add.add_argument("--price-financed", type=int, default=None)
+    p_add.add_argument("--km", type=int, default=None)
+    p_add.add_argument("--year", type=int, default=None)
+    p_add.add_argument("--province", default="")
+    p_add.add_argument("--fuel", default="")
+    p_add.add_argument("--hp", type=int, default=None)
+    p_add.add_argument("--camera", action="store_true")
+    p_add.add_argument("--screen", action="store_true")
+    p_add.add_argument("--notify", action="store_true", help="Enviar análisis a Telegram")
+    p_add.add_argument("--no-save", action="store_true", help="No guardar en data/watchlist.json")
+    p_add.add_argument("--from-issue-env", action="store_true", help="Leer ISSUE_TITLE e ISSUE_BODY del entorno")
+    p_add.add_argument("--json-out", default="", help="Ruta para guardar el resultado JSON")
+    p_add.set_defaults(func=_cmd_add_url)
 
     args = parser.parse_args()
     return args.func(args)

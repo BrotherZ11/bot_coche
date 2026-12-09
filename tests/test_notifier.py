@@ -105,3 +105,65 @@ def test_runner_sends_top10_when_new_car_enters_top10(tmp_path, monkeypatch):
     assert len(sent_top10) == 1
     assert sent_top10[0][0] == 2
     assert sent_top10[0][2] == "https://brotherz11.github.io/bot_coche/"
+
+
+def test_fetch_incoming_urls_filters_chat_id(monkeypatch):
+    import httpx
+    from bot_coche.notifier import TelegramNotifier, format_url_analysis_reply
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "ok": True,
+                "result": [
+                    {"update_id": 100, "message": {"chat": {"id": 99999}, "text": "https://example.com/intruder"}},
+                    {"update_id": 101, "message": {"chat": {"id": 12345}, "text": "Mira este coche https://example.com/car-123."}},
+                ],
+            }
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, *a, **kw):
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    n = TelegramNotifier("tok", "12345")
+    urls, max_id = n.fetch_incoming_urls(99)
+    assert max_id == 101
+    assert urls == [("https://example.com/car-123", "Mira este coche https://example.com/car-123.")]
+
+    reply = format_url_analysis_reply(
+        {
+            "accepted": True,
+            "rank_pos": 2,
+            "total_ranking": 50,
+            "item": {
+                "title": "Toyota Yaris Hybrid",
+                "score": 84,
+                "effective_price": 13900,
+                "price_cash": 13900,
+                "km": 42000,
+                "year": 2021,
+                "fuel": "Híbrido",
+                "dgt_label": "ECO",
+                "province": "Málaga",
+                "url": "https://example.com/car-123",
+                "pros": ["Muy cerca (Málaga)"],
+                "warnings": [],
+            },
+        },
+        dashboard_url="https://brotherz11.github.io/bot_coche/",
+    )
+    assert "Puesto <b>#2</b> de 50" in reply
+    assert "84/100" in reply

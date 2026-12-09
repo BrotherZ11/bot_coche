@@ -187,6 +187,11 @@ class Database:
                     new_count INTEGER NOT NULL DEFAULT 0,
                     error_message TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS bot_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
                 """
             )
 
@@ -194,6 +199,18 @@ class Database:
         with self.connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS c FROM listings").fetchone()
             return int(row["c"]) if row else 0
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM bot_meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
 
     def upsert_listing(self, scored: ScoredListing) -> tuple[int, bool, int]:
         """Inserta o actualiza anuncio. Retorna (listing_id, is_new, price_drop_delta)."""

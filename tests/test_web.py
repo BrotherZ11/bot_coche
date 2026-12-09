@@ -119,10 +119,39 @@ def test_dashboard_routes(tmp_path, monkeypatch):
             description="EL PRECIO ANUNCIADO NO ESTÁ VINCULADO A NINGUNA OBLIGACIÓN DE FINANCIACIÓN",
         ),
     )
-    r_wl = client.post("/api/watchlist", json={"url": "https://www.mpautomocion.com/autos/mg-3-test/"})
+    r_wl = client.post(
+        "/api/watchlist",
+        json={"url": "https://www.mpautomocion.com/autos/mg-3-test/"},
+        headers={"Origin": "https://brotherz11.github.io"},
+    )
     assert r_wl.status_code == 200
-    assert r_wl.json()["analyzed"] is True
-    assert r_wl.json()["item"]["price_cash"] == 14990
+    assert r_wl.headers.get("access-control-allow-origin") == "https://brotherz11.github.io"
+    wl_json = r_wl.json()
+    assert wl_json["analyzed"] is True
+    assert wl_json["accepted"] is True
+    assert wl_json["rank_pos"] is not None
+    assert wl_json["item"]["price_cash"] == 14990
+
+    # Verificar rechazo explicado en espanol cuando el usuario sube un coche manual
+    monkeypatch.setattr(
+        web_app,
+        "fetch_single_url",
+        lambda u: RawListing(
+            source="watchlist",
+            external_id="w-man",
+            url=u,
+            title="Seat Ibiza 1.0 TSI Cambio Manual",
+            year=2022,
+            km=40000,
+            price_cash=12500,
+            effective_price=12500,
+            transmission="Manual",
+        ),
+    )
+    r_wl_bad = client.post("/api/watchlist", json={"url": "https://example.com/ibiza-manual"})
+    assert r_wl_bad.status_code == 200
+    assert r_wl_bad.json()["accepted"] is False
+    assert "manual" in r_wl_bad.json()["rejection_reason"].lower()
 
     # Verificar arranque con lifespan + scheduler
     app_sched = create_app(cfg, with_scheduler=True)

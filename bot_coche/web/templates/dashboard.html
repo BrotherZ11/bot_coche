@@ -42,14 +42,37 @@
 
     <div class="sources-bar" id="sources-bar"></div>
 
-    {% if mode == "local" %}
-    <section class="watchlist-bar">
-      <span>➕ Seguir anuncio concreto:</span>
-      <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier coche o concesionario (ej. https://www.mpautomocion.com/autos/...)"/>
-      <button id="btn-w-add" class="btn" onclick="addWatchlistUrl()">Analizar y seguir</button>
-      <span id="w-msg" class="muted-sm"></span>
+    <section class="watchlist-panel">
+      <div class="watchlist-bar">
+        <span>➕ <strong>Analizar y añadir coche por enlace:</strong></span>
+        <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier anuncio (AutoScout24, Wallapop, Coches.com, concesionario...)"/>
+        <button id="btn-w-add" class="btn btn-primary" onclick="addWatchlistUrl()">🔍 Analizar y añadir</button>
+        <button id="btn-w-manual-toggle" class="btn" type="button" onclick="toggleManualWatchlist()">⚙️ Datos manuales</button>
+        <span id="w-msg" class="muted-sm"></span>
+      </div>
+      <div id="w-manual-box" class="watchlist-manual-grid hidden">
+        <input id="w-title" class="input" type="text" placeholder="Título / Modelo (ej. Toyota Yaris 120H Active)"/>
+        <input id="w-price" class="input" type="number" min="2500" step="50" placeholder="Precio contado (€)"/>
+        <input id="w-km" class="input" type="number" min="0" step="500" placeholder="Kilómetros"/>
+        <input id="w-year" class="input" type="number" min="2014" max="2026" placeholder="Año (ej. 2022)"/>
+        <input id="w-prov" class="input" type="text" placeholder="Provincia (ej. Málaga)"/>
+        <select id="w-fuel" class="select">
+          <option value="">Combustible (auto)</option>
+          <option value="Híbrido">Híbrido</option>
+          <option value="Gasolina">Gasolina</option>
+          <option value="Diésel">Diésel</option>
+          <option value="Híbrido Enchufable">Híbrido Enchufable</option>
+          <option value="GLP">GLP</option>
+          <option value="Eléctrico">Eléctrico</option>
+        </select>
+        <label class="check"><input type="checkbox" id="w-cam"/> 📷 Cámara</label>
+        <label class="check"><input type="checkbox" id="w-scr"/> 📱 Pantalla</label>
+      </div>
+      <div id="w-result" class="analysis-result-card hidden"></div>
+      <div class="muted-sm" style="margin-top:6px;">
+        💡 También puedes enviar cualquier enlace directamente a tu <strong>bot de Telegram</strong> o completarlo arriba si la web bloquea bots.
+      </div>
     </section>
-    {% endif %}
 
     <section class="tabs-bar">
       <div class="tabs" id="tabs">

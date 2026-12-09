@@ -10,6 +10,8 @@ from typing import Any
 import uvicorn
 from apscheduler.schedulers.background import BackgroundScheduler
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
@@ -19,9 +21,13 @@ from starlette.templating import Jinja2Templates
 from ..config import Settings
 from ..database import Database, utc_now_iso
 from ..notifier import TelegramNotifier
-from ..runner import run_scan
-from ..scoring import score_listing
-from ..scrapers.custom_watchlist import add_watchlist_url, fetch_single_url, load_watchlist_urls
+from ..runner import export_static_ranking, run_scan
+from ..scrapers.custom_watchlist import (
+    analyze_and_save_url,
+    fetch_single_url,
+    load_watchlist_entries,
+    load_watchlist_urls,
+)
 
 WEB_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
@@ -194,26 +200,29 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
         )
 
     async def api_watchlist_get(_: Request) -> JSONResponse:
-        return JSONResponse({"urls": load_watchlist_urls()})
+        return JSONResponse({"urls": load_watchlist_urls(), "entries": load_watchlist_entries()})
 
     async def api_watchlist_add(request: Request) -> JSONResponse:
         body = await request.json()
         url = str(body.get("url") or "").strip()
+        overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
         if not url.startswith("http"):
             return JSONResponse({"error": "URL inválida"}, status_code=400)
-        add_watchlist_url(url)
-        try:
-            raw = fetch_single_url(url)
-        except Exception as exc:
-            return JSONResponse({"saved": True, "analyzed": False, "error": f"Guardada para próximos escaneos ({exc})"}, status_code=200)
-        if not raw:
-            return JSONResponse({"saved": True, "analyzed": False, "error": "No se pudo extraer precio automático"}, status_code=200)
-        scored = score_listing(raw, _effective_cfg())
-        if not scored:
-            return JSONResponse({"saved": True, "analyzed": False, "error": "El coche queda fuera de tus filtros (manual, precio contado >16.800€ o >130.000km)"}, status_code=200)
-        lid, is_new, _ = db.upsert_listing(scored)
-        row = db.get_listing_by_id(lid)
-        return JSONResponse({"saved": True, "analyzed": True, "is_new": is_new, "item": row})
+        active_cfg = _effective_cfg()
+        res = analyze_and_save_url(
+            url,
+            active_cfg,
+            db,
+            overrides=overrides,
+            save_to_watchlist=True,
+            fetcher=fetch_single_url,
+        )
+        if res.get("accepted"):
+            try:
+                export_static_ranking(db, active_cfg)
+            except Exception:
+                pass
+        return JSONResponse(res)
 
     async def api_set_status(request: Request) -> JSONResponse:
         listing_id = int(request.path_params["listing_id"])
@@ -288,7 +297,22 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
 
         lifespan_cm = _lifespan
 
+    class _PNAMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            response = await call_next(request)
+            if request.headers.get("access-control-request-private-network") or request.headers.get("origin"):
+                response.headers["Access-Control-Allow-Private-Network"] = "true"
+            return response
+
     app = Starlette(routes=routes, lifespan=lifespan_cm)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["https://brotherz11.github.io", "http://127.0.0.1:8765", "http://localhost:8765"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+    app.add_middleware(_PNAMiddleware)
+
     app.state.coordinator = coordinator
     app.state.db = db
 
