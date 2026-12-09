@@ -134,16 +134,22 @@ def strip_accents(text: str) -> str:
 
 
 def normalize_province(city: str = "", province: str = "", zip_code: str = "") -> str:
+    all_provs = {strip_accents(v).lower(): v for v in ZIP_PREFIX_TO_PROVINCE.values()}
     for candidate in (province, city):
         low = strip_accents(candidate).lower().strip()
         if not low:
             continue
         for key, canonical in CITY_TO_PROVINCE.items():
-            if key in low:
+            if re.search(rf"\b{re.escape(key)}\b", low):
                 return canonical
         for prov in ANDALUSIA_PROVINCES:
-            if prov in low:
+            if re.search(rf"\b{re.escape(prov)}\b", low):
                 return CITY_TO_PROVINCE.get(prov, candidate.strip().title())
+        for prov_key, canonical in sorted(all_provs.items(), key=lambda x: len(x[0]), reverse=True):
+            if prov_key == "leon" and "seat" in low:
+                continue
+            if re.search(rf"\b{re.escape(prov_key)}\b", low):
+                return canonical
 
     zip_clean = re.sub(r"\D", "", zip_code or "")
     if len(zip_clean) >= 2:
@@ -171,8 +177,8 @@ def parse_price_strict_eur(value: object) -> int | None:
         return val if val > 0 else None
     text = re.sub(r"[,\.]00\b", "", str(value))
     eur_patterns = (
-        r"(?:€|eur)\s*(\d{1,3}(?:[.\s]\d{3})+|\d{3,6})",
         r"(\d{1,3}(?:[.\s]\d{3})+|\d{3,6})\s*(?:€|eur\b)",
+        r"(?<!\d)(?:€|eur)\s*(\d{1,3}(?:[.\s]\d{3})+|\d{3,6})",
     )
     for pat in eur_patterns:
         m_eur = re.search(pat, text, re.I)
@@ -418,8 +424,8 @@ def extract_cash_and_financed_prices(
     financed: int | None = None
 
     cash_patterns = [
-        r"(?:precio\s*(?:pago\s*)?|p\.?v\.?p\.?\s*)(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:precio\s*(?:pago\s*)?|p\.?v\.?p\.?\s*)(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
         r"sin\s*financiar\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
         r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado",
     ]
@@ -447,6 +453,13 @@ def extract_cash_and_financed_prices(
             if p and p >= 2000:
                 financed = p
                 break
+
+    if cash is not None and financed is None:
+        m_of = re.search(r"\ben\s+oferta\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?", low, re.I)
+        if m_of:
+            p_of = parse_price(m_of.group(1))
+            if p_of and 2000 <= p_of < cash:
+                financed = p_of
 
     financed_only_markers = any(
         k in low

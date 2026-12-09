@@ -262,3 +262,36 @@ def test_custom_watchlist_autoscout_overrides_and_diagnose():
     assert "garaje" in diagnose_rejection_reason(ev_short, s).lower()
     over_budget = apply_manual_overrides(manual_raw, manual_raw.url, {"title": "Toyota Yaris Hybrid", "price_cash": 17900, "fuel": "Híbrido"})
     assert "supera" in diagnose_rejection_reason(over_budget, s).lower()
+
+
+def test_ocasionplus_slider_price_jsonld_title_and_province():
+    import json
+    from bot_coche.scrapers.custom_watchlist import parse_single_listing_html
+
+    snippet = (
+        "15.950 € EN OFERTA 14.046€ Entrada Inicial 0€ 0€ 3.512€ "
+        "Periodo 120 Meses Precio al contado actual: 15.450€"
+    )
+    assert parse_price_strict_eur(snippet) == 15950
+    cash, fin, eff, fin_only = extract_cash_and_financed_prices(snippet, 15950)
+    assert (cash, fin, eff, fin_only) == (15450, 14046, 15450, False)
+    assert normalize_province(province="MG ZS de segunda mano 14046€ en Cáceres | OcasionPlus") == "Cáceres"
+
+    ld = {"@context": "https://schema.org", "@type": "Product", "name": "MG ZS 1.0T Luxury Auto (111 CV)"}
+    html = f"""
+    <html><head>
+      <title>MG ZS de segunda mano 14046€ en Cáceres | OcasionPlus</title>
+      <script type="application/ld+json">{json.dumps(ld)}</script>
+    </head><body>
+      <h1>MG ZS</h1>
+      <div>2025 61.006 Km Gasolina Automático {snippet}</div>
+    </body></html>
+    """
+    parsed = parse_single_listing_html("https://www.ocasionplus.com/coches-segunda-mano/mg-zs-test", html)
+    assert parsed is not None
+    assert parsed.title == "MG ZS 1.0T Luxury Auto (111 CV)"
+    assert parsed.price_cash == 15450
+    assert parsed.price_financed == 14046
+    assert parsed.effective_price == 15450
+    assert parsed.power_hp == 111
+    assert parsed.province == "Cáceres"

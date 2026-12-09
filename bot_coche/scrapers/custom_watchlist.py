@@ -232,6 +232,7 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
     ld_img = ""
     ld_year = None
     ld_km = None
+    ld_name = ""
     for s in soup.find_all("script", type="application/ld+json"):
         if not s.string:
             continue
@@ -240,6 +241,7 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
             items = obj if isinstance(obj, list) else [obj]
             for it in items:
                 if isinstance(it, dict) and it.get("@type") in ("Car", "Product", "Vehicle"):
+                    ld_name = ld_name or str(it.get("name") or "").strip()
                     ld_img = ld_img or str(it.get("image") or "")
                     ld_year = ld_year or parse_year(it.get("vehicleModelDate"))
                     mo = it.get("mileageFromOdometer") or {}
@@ -253,14 +255,17 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
 
     h1 = soup.find("h1")
     og_title = soup.find("meta", property="og:title")
+    title_tag = soup.find("title")
+    raw_doc_title = title_tag.get_text(" ", strip=True) if title_tag else ""
     title = (
         h1.get_text(" ", strip=True)
         if h1 and h1.get_text(strip=True)
         else (str(og_title["content"]).strip() if og_title and og_title.get("content") else "")
     )
+    if ld_name and (not title or (len(ld_name) > len(title) and len(ld_name) <= 130)):
+        title = ld_name
     if not title:
-        title_tag = soup.find("title")
-        title = title_tag.get_text(" ", strip=True) if title_tag else url
+        title = raw_doc_title or url
 
     og_img = soup.find("meta", property="og:image")
     img_url = ld_img or (str(og_img["content"]).strip() if og_img and og_img.get("content") else "")
@@ -308,7 +313,13 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
         prefixes.append("[4 PLAZAS]")
 
     domain = re.sub(r"^https?://(?:www\.)?([^/]+).*$", r"\1", url)
-    province = normalize_province(city=text[:2000], province=text[:2000])
+    loc_hint = raw_doc_title or text[:2000]
+    m_en = re.search(r"\ben\s+([A-ZÁÉÍÓÚÜÑ][a-záéíóúüñA-ZÁÉÍÓÚÜÑ\s]{2,25}?)(?:\s*[|\-]|$)", raw_doc_title)
+    if m_en:
+        loc_hint = m_en.group(1).strip()
+    province = normalize_province(city=loc_hint, province=loc_hint)
+    if not province and loc_hint != text[:2000]:
+        province = normalize_province(city=text[:2000], province=text[:2000])
     ext_id = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
     parts = title.split()
     desc_body = (" ".join(prefixes) + " " + text[:1400]).strip() if prefixes else text[:1500]
