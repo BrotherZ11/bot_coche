@@ -145,7 +145,7 @@ def run_scan(
 
     existing_keys = {(r.source, r.external_id) for r in all_raw}
     unverified_cached = [
-        r for r in db.get_unverified_autoscout_rows(25)
+        r for r in db.get_unverified_autoscout_rows(40)
         if (r.source, r.external_id) not in existing_keys
     ]
     all_raw.extend(unverified_cached)

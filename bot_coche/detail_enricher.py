@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 import re
 import httpx
 from bs4 import BeautifulSoup
 
 from .config import Settings
 from .models import RawListing
+from .scoring import score_listing
 from .scrapers.base import (
     DEFAULT_HEADERS,
     detect_equipment,
     extract_cash_and_financed_prices,
     infer_dgt_label,
-    is_fewer_than_5_seats,
-    is_long_range_ev,
-    is_manual_car,
     parse_hp,
     strip_accents,
 )
@@ -127,38 +126,41 @@ def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
 
 
 def enrich_listings(listings: list[RawListing], settings: Settings) -> int:
-    """Visita hasta settings.enrich_top_n fichas para confirmar precio al contado, plazas y camara/pantalla."""
-    candidates: list[RawListing] = []
+    """Visita hasta settings.enrich_top_n fichas prioritarias por score para confirmar precio contado, plazas y extras."""
+    scored_candidates: list[tuple[RawListing, bool, int]] = []
     for item in listings:
         if item.source not in ENRICHABLE_SOURCES:
             continue
         if (item.effective_price or 0) > settings.exception_max_price_eur:
             continue
-        if is_manual_car(item.title, item.version, item.transmission, item.description):
+
+        desc_low = (item.description or "").lower()
+        if "precio al contado:" in desc_low and item.price_cash is not None and item.equipment_status == "confirmado":
             continue
-        if is_fewer_than_5_seats(item.title, item.make, item.model, item.description):
-            continue
-        if strip_accents(item.fuel or "").lower() == "electrico" and not is_long_range_ev(
-            item.title, item.make, item.model, item.description
-        ):
-            continue
-        if (
+
+        needs_price = (
             item.price_is_financed_only
             or item.price_cash is None
-            or item.source == "autoscout24"
-            or item.equipment_status != "confirmado"
-        ):
-            candidates.append(item)
+            or (item.source == "autoscout24" and "contado" not in desc_low)
+        )
+        needs_eq = item.equipment_status != "confirmado"
+        if not needs_price and not needs_eq:
+            continue
 
-    candidates.sort(
-        key=lambda x: (
-            0 if (x.price_cash is None or x.price_is_financed_only) else 1,
-            0 if x.source == "autoscout24" else 1,
-            x.effective_price or 999999,
-            x.km or 999999,
+        prelim = score_listing(replace(item), settings)
+        if prelim is None:
+            continue
+
+        scored_candidates.append((item, needs_price, prelim.score))
+
+    scored_candidates.sort(
+        key=lambda t: (
+            0 if t[1] else 1,
+            -t[2],
+            t[0].effective_price or 999999,
         )
     )
-    to_visit = candidates[: settings.enrich_top_n]
+    to_visit = [t[0] for t in scored_candidates[: settings.enrich_top_n]]
     if not to_visit:
         return 0
 
