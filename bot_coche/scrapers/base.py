@@ -432,6 +432,32 @@ def looks_like_financed_price(
     return False
 
 
+_DAMAGED_KEYWORDS = (
+    "averiado", "averia grave", "siniestro", "siniestrado", "para piezas",
+    "despiece", "no arranca", "golpe frontal", "golpe trasero", "caja rota",
+    "cambio roto", "motor roto", "culata", "inundado", "inundacion", "se inundo",
+    "dana", "accidentado", "para reparar", "a reparar", "no da contacto",
+    "siniestradosyaveriados", "peritacion", "autoventa a profesionales",
+    "venta a profesionales", "solo profesionales", "airbag saltado",
+    "airbags saltados", "chasis doblado", "desguace", "[averiado/siniestro]",
+)
+
+_BENIGN_DAMAGE_PATTERNS = (
+    r"\bseguro\s+(?:de\s+)?(?:credito\s+y\s+)?siniestro\b",
+    r"\b(?:cobertura|garantia|poliza|proteccion|asistencia)\s+(?:ante|por|de|en\s+caso\s+de)\s+(?:averia|siniestro|dano)s?\b",
+    r"\b(?:sin|libre\s+de|cero|0|ningun)\s+(?:[a-z]+\s+){0,2}(?:golpes?|siniestros?|averias?|danos?|accidentes?)(?:\s+(?:estructurales?|ni\s+(?:siniestros?|averias?|golpes?|danos?|accidentes?)))*\b",
+    r"\bno\s+(?:ha\s+sufrido|tiene)\s+(?:ningun\s+)?(?:siniestro|golpe|accidente|averia)\b",
+)
+
+
+def has_salvage_or_damage_text(text: str) -> bool:
+    """Detecta averia grave/siniestro real ignorando seguros de financiacion y frases negadas."""
+    cleaned = strip_accents(text or "").lower()
+    for pat in _BENIGN_DAMAGE_PATTERNS:
+        cleaned = re.sub(pat, " ", cleaned)
+    return any(kw in cleaned for kw in _DAMAGED_KEYWORDS)
+
+
 def extract_cash_and_financed_prices(
     text: str, listed_price: int | None = None
 ) -> tuple[int | None, int | None, int | None, bool]:
@@ -444,18 +470,18 @@ def extract_cash_and_financed_prices(
     financed: int | None = None
 
     cash_patterns = [
-        r"(?:precio\s*(?:pago\s*)?|p\.?v\.?p\.?\s*)(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:precio\s*(?:pago\s*)?|p\.?v\.?p\.?\s*)(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final|desde))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:al\s*)?contado(?:\s+(?:actual|hoy|oferta|final|desde))?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
         r"sin\s*financiar\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado(?!\s*(?:actual|hoy|oferta|final|desde|[:\-]?\s*\d))",
     ]
     fin_patterns = [
-        r"(?:precio\s*)?(?:alternativo\s*)?(?:oferta\s*)?(?:de\s*)?financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"(?:precio\s*)?(?:oferta\s*)?financiado(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"sujet[oa]\s*a\s*financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:precio\s*)?(?:alternativo\s*)?(?:oferta\s*)?(?:de\s*)?financiaci[oó]n(?:\s*100%)?(?:\s+desde)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:precio\s*)?(?:oferta\s*)?financiado(?:\s*100%)?(?:\s+desde)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"sujet[oa]\s*a\s*financiaci[oó]n(?:\s*100%)?(?:\s+desde)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
         r"financiando(?:\s*el\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
         r"precio\s*con\s*financiaci[oó]n\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
-        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?financiado",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?financiado(?!\s*(?:desde|100%|[:\-]?\s*\d))",
     ]
 
     for pat in cash_patterns:

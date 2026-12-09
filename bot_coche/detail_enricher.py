@@ -15,6 +15,7 @@ from .scrapers.base import (
     DEFAULT_HEADERS,
     detect_equipment,
     extract_cash_and_financed_prices,
+    has_salvage_or_damage_text,
     infer_dgt_label,
     parse_hp,
     strip_accents,
@@ -44,15 +45,7 @@ def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
         for tag in soup(["script", "style", "noscript", "header", "footer", "nav"]):
             tag.decompose()
         page_text = soup.get_text(" ", strip=True)
-        page_norm = strip_accents(page_text[:7000]).lower()
-        salvage_markers = (
-            "para reparar", "a reparar", "se inundo", "inundado", "inundacion",
-            "no da contacto", "vehiculo accidentado", "siniestradosyaveriados",
-            "peritaciones autoventa", "solo profesionales", "venta a profesionales",
-            "siniestro", "siniestrado", "para piezas", "despiece", "no arranca",
-            "motor roto", "caja rota", "culata",
-        )
-        if any(m in page_norm for m in salvage_markers):
+        if has_salvage_or_damage_text(page_text[:7000]):
             if "[AVERIADO/SINIESTRO]" not in item.description:
                 item.description = f"[AVERIADO/SINIESTRO] {item.description}".strip()
             return True

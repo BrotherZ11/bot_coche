@@ -301,3 +301,18 @@ def test_parse_year_ignores_peugeot_2008_and_warranty_years():
     assert parse_year("Peugeot 2008 PureTech 130 S&S Allure EAT8 (130 CV) 2024 34.404 Km Garantía hasta mayo de 2027") == 2024
     assert parse_year("Peugeot e-2008 GT 2023") == 2023
     assert parse_year("2008") == 2008
+
+
+def test_clicars_insurance_siniestro_and_desde_prices():
+    from bot_coche.scrapers.base import has_salvage_or_damage_text
+
+    assert has_salvage_or_damage_text("Comisión de apertura, seguro de crédito y siniestro incluido.") is False
+    assert has_salvage_or_damage_text("Certificado sin golpes estructurales ni siniestros ni averías.") is False
+    assert has_salvage_or_damage_text("VEHICULO ACCIDENTADO para reparar") is True
+    assert has_salvage_or_damage_text("SE INUNDÓ CASI COMPLETO, NO DA CONTACTO") is True
+
+    cash, fin, eff, fin_only = extract_cash_and_financed_prices(
+        "Al contado desde 14.990€ Financiado desde 13.590€ Elige tu cuota desde 212€ / mes",
+        13590,
+    )
+    assert (cash, fin, eff, fin_only) == (14990, 13590, 14990, False)

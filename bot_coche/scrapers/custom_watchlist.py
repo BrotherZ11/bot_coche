@@ -17,6 +17,7 @@ from .base import (
     DEFAULT_HEADERS,
     detect_equipment,
     extract_cash_and_financed_prices,
+    has_salvage_or_damage_text,
     infer_dgt_label,
     infer_seller_type,
     is_fewer_than_5_seats,
@@ -36,14 +37,6 @@ if TYPE_CHECKING:
     from ..database import Database
 
 DEFAULT_WATCHLIST_PATH = BASE_DIR / "data" / "watchlist.json"
-
-_SALVAGE_MARKERS = (
-    "para reparar", "a reparar", "se inundo", "inundado", "inundacion",
-    "no da contacto", "vehiculo accidentado", "siniestradosyaveriados",
-    "peritaciones autoventa", "solo profesionales", "venta a profesionales",
-    "siniestro", "siniestrado", "para piezas", "despiece", "no arranca",
-    "motor roto", "caja rota", "culata",
-)
 
 
 def _clean_overrides(overrides: dict[str, Any] | None) -> dict[str, Any]:
@@ -305,7 +298,7 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
         trans = "Manual"
 
     prefixes: list[str] = []
-    if any(m in strip_accents(text[:7000]).lower() for m in _SALVAGE_MARKERS):
+    if has_salvage_or_damage_text(text[:7000]):
         prefixes.append("[AVERIADO/SINIESTRO]")
     if re.search(r"(?:plazas\s*[:\-]?\s*[234]\b|\b[234]\s*plazas\b)", text[:6000], re.I) and not re.search(
         r"(?:plazas\s*[:\-]?\s*5\b|\b5\s*plazas\b)", text[:6000], re.I
@@ -320,6 +313,8 @@ def parse_single_listing_html(url: str, html: str) -> RawListing | None:
     province = normalize_province(city=loc_hint, province=loc_hint)
     if not province and loc_hint != text[:2000]:
         province = normalize_province(city=text[:2000], province=text[:2000])
+    if not province and "clicars." in url.lower():
+        province = "Nacional"
     ext_id = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
     parts = title.split()
     desc_body = (" ".join(prefixes) + " " + text[:1400]).strip() if prefixes else text[:1500]

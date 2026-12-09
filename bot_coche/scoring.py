@@ -8,6 +8,7 @@ from .config import Settings
 from .models import RawListing, ScoredListing
 from .scrapers.base import (
     has_no_financing_obligation,
+    has_salvage_or_damage_text,
     infer_dgt_label,
     is_andalusia,
     is_fewer_than_5_seats,
@@ -89,8 +90,7 @@ def _is_manual_rejected(raw: RawListing) -> bool:
 
 
 def _is_damaged(raw: RawListing) -> bool:
-    combined = _norm(f"{raw.title} {raw.version} {raw.seller_name} {raw.description}")
-    return any(kw in combined for kw in DAMAGED_KEYWORDS)
+    return has_salvage_or_damage_text(f"{raw.title} {raw.version} {raw.seller_name} {raw.description}")
 
 
 def _is_microcar_or_hook(raw: RawListing, effective_price: int) -> bool:
