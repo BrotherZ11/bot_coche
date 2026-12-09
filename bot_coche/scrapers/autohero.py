@@ -116,7 +116,7 @@ def _parse_autohero_html(html: str) -> list[RawListing]:
     return listings
 
 
-def fetch_autohero(settings: Settings, max_pages: int = 2) -> list[RawListing]:
+def fetch_autohero(settings: Settings, max_pages: int = 4) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for page in range(1, max_pages + 1):

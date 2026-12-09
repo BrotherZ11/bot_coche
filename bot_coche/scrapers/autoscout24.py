@@ -94,6 +94,9 @@ def _parse_as24_listing(item: dict) -> RawListing | None:
         fin_p = fin_p or listed_price
         eff_p = listed_price
         fin_only = True
+    elif seller_type != "particular" and not explicit_cash:
+        # En AutoScout24 muchos concesionarios esconden el precio contado real en "Comentarios" de la ficha
+        cash_p = None
 
     return RawListing(
         source="autoscout24",
@@ -131,17 +134,22 @@ def _parse_as24_listing(item: dict) -> RawListing | None:
     )
 
 
-def fetch_autoscout24(settings: Settings, max_pages: int = 3) -> list[RawListing]:
+def fetch_autoscout24(settings: Settings, max_pages: int = 5) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     urls_to_fetch = [
-        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&sort=age&desc=1&page={p}"
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=age&desc=1&page={p}"
         for p in range(1, max_pages + 1)
     ] + [
         # Busqueda dedicada en radio de 200 km alrededor de Ronda (29400) / Setenil / Malaga / Cadiz / Sevilla
-        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&zip=29400&zipr=200&sort=age&desc=1&page={p}"
-        for p in (1, 2)
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&zip=29400&zipr=200&sort=age&desc=1&page={p}"
+        for p in range(1, 4)
     ] + [
-        f"{BASE_URL}/lst?gear=A&cy=E&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom=2018&sort=price&desc=0&page=1",
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=5500&priceto={settings.exception_max_price_eur}&kmto={settings.exception_max_km}&fregfrom=2019&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page={p}"
+        for p in range(1, 4)
+    ] + [
+        # Busqueda especial Km0 / seminuevos diciembre (2022+, <=40.000 km)
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=6500&priceto={settings.exception_max_price_eur}&kmto=40000&fregfrom=2022&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page={p}"
+        for p in (1, 2)
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls_to_fetch:

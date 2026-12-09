@@ -158,7 +158,7 @@ def fetch_syrsa_yamovil(settings: Settings) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=14.0, follow_redirects=True) as client:
         for base_url, path, label, def_prov, def_city, stype in targets:
-            for page in (1, 2):
+            for page in (1, 2, 3):
                 try:
                     sep = "&" if "?" in path else "?"
                     resp = client.get(f"{base_url}{path}{sep}page={page}")

@@ -10,8 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .config import Settings
 from .models import RawListing, ScoredListing
-from .scrapers.base import infer_dgt_label, is_manual_car
+from .scrapers.base import infer_dgt_label, is_manual_car, normalize_fuel
 
 MAKE_ALIASES = {
     "vw": "volkswagen",
@@ -322,9 +323,10 @@ class Database:
             incoming_cash = raw.price_cash
             incoming_fin_only = bool(raw.price_is_financed_only)
 
-            # Blindaje economico: nunca sobrescribir un precio al contado confirmado con uno financiado de otra fuente
+            # Blindaje economico: nunca sobrescribir un precio al contado confirmado con uno financiado de OTRA fuente
             keep_existing_cash = (
-                old_cash is not None
+                raw.source != existing["source"]
+                and old_cash is not None
                 and not old_fin_only
                 and (incoming_fin_only or incoming_cash is None)
             )
@@ -405,6 +407,7 @@ class Database:
                     initial_price = COALESCE(initial_price, ?),
                     price_drop_eur = ?,
                     power_hp = COALESCE(?, power_hp),
+                    fuel = CASE WHEN ? != '' THEN ? ELSE fuel END,
                     dgt_label = CASE WHEN ? != '' THEN ? ELSE dgt_label END,
                     city = CASE WHEN city = '' THEN ? ELSE city END,
                     province = CASE WHEN province = '' OR province LIKE '{%' THEN ? ELSE province END,
@@ -439,6 +442,8 @@ class Database:
                     initial_price,
                     total_drop,
                     raw.power_hp,
+                    raw.fuel,
+                    raw.fuel,
                     raw.dgt_label,
                     raw.dgt_label,
                     raw.city,
@@ -779,6 +784,171 @@ class Database:
             "fixed_dgt_labels": fixed_dgt_labels,
             "merged_dupes": merged_dupes,
         }
+
+    def delete_by_source_key(self, source: str, external_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM listings WHERE source = ? AND external_id = ? AND user_status != 'favorite'",
+                (source, external_id),
+            )
+
+    def get_unverified_autoscout_rows(self, limit: int = 25) -> list[RawListing]:
+        """Devuelve anuncios cacheados de AutoScout24 cuyo precio al contado aun no se ha verificado en ficha."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM listings
+                WHERE source = 'autoscout24'
+                  AND user_status != 'discarded'
+                  AND seller_type != 'particular'
+                  AND price_financed IS NULL
+                  AND price_is_financed_only = 0
+                  AND (effective_price IS NULL OR effective_price <= 15500)
+                  AND lower(COALESCE(description, '')) NOT LIKE '%contado%'
+                ORDER BY score DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        results: list[RawListing] = []
+        for r in rows:
+            results.append(
+                RawListing(
+                    source=r["source"],
+                    external_id=r["external_id"],
+                    url=r["url"],
+                    title=r["title"],
+                    make=r["make"] or "",
+                    model=r["model"] or "",
+                    version=r["version"] or "",
+                    year=r["year"],
+                    km=r["km"],
+                    price_listed=r["price_listed"] or r["effective_price"],
+                    price_cash=None,
+                    price_financed=r["price_financed"],
+                    effective_price=r["effective_price"] or r["price_listed"],
+                    price_is_financed_only=bool(r["price_is_financed_only"]),
+                    transmission=r["transmission"] or "Automático",
+                    fuel=r["fuel"] or "",
+                    power_hp=r["power_hp"],
+                    dgt_label=r["dgt_label"] or "",
+                    city=r["city"] or "",
+                    province=r["province"] or "",
+                    region=r["region"] or "",
+                    seller_type=r["seller_type"] or "concesionario",
+                    seller_name=r["seller_name"] or "",
+                    image_url=r["image_url"] or "",
+                    description=r["description"] or "",
+                    has_camera=bool(r["has_camera"]),
+                    has_screen=bool(r["has_screen"]),
+                    has_sensors=bool(r["has_sensors"]),
+                    equipment_status=r["equipment_status"] or "sin_confirmar",
+                    equipment_tags=json.loads(r["equipment_tags_json"] or "[]"),
+                    is_super_deal=bool(r["is_super_deal"]),
+                    price_evaluation=r["price_evaluation"],
+                )
+            )
+        return results
+
+    def reconcile_and_rescore_db(self, settings: Settings) -> dict[str, int]:
+        """Re-normaliza combustible/DGT, purga coches <5 plazas o electricos cortos cacheados y recalcula scores."""
+        from .scoring import score_listing
+
+        removed = 0
+        rescored = 0
+        fixed_fuel = 0
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM listings WHERE user_status != 'discarded'").fetchall()
+            for r in rows:
+                rid = int(r["id"])
+                fuel = r["fuel"] or ""
+                dgt_label = r["dgt_label"] or ""
+                blob = f"{r['title']} {r['version'] or ''} {r['description'] or ''}"
+
+                # Corregir falsos "Eléctrico" de Wallapop por "elevalunas eléctricos" / "espejos eléctricos"
+                if _strip_accents(fuel).lower() == "electrico":
+                    re_fuel = normalize_fuel("", blob)
+                    if re_fuel and _strip_accents(re_fuel).lower() != "electrico":
+                        fuel = re_fuel
+                        dgt_label = infer_dgt_label(fuel, r["year"])
+                        fixed_fuel += 1
+                elif not fuel:
+                    re_fuel = normalize_fuel("", blob)
+                    if re_fuel:
+                        fuel = re_fuel
+                        dgt_label = infer_dgt_label(fuel, r["year"])
+
+                raw = RawListing(
+                    source=r["source"],
+                    external_id=r["external_id"],
+                    url=r["url"],
+                    title=r["title"],
+                    make=r["make"] or "",
+                    model=r["model"] or "",
+                    version=r["version"] or "",
+                    year=r["year"],
+                    km=r["km"],
+                    price_listed=r["price_listed"],
+                    price_cash=r["price_cash"],
+                    price_financed=r["price_financed"],
+                    effective_price=r["effective_price"],
+                    price_is_financed_only=bool(r["price_is_financed_only"]),
+                    transmission=r["transmission"] or "Automático",
+                    fuel=fuel,
+                    power_hp=r["power_hp"],
+                    dgt_label=dgt_label,
+                    city=r["city"] or "",
+                    province=r["province"] or "",
+                    region=r["region"] or "",
+                    seller_type=r["seller_type"] or "concesionario",
+                    seller_name=r["seller_name"] or "",
+                    image_url=r["image_url"] or "",
+                    description=r["description"] or "",
+                    has_camera=bool(r["has_camera"]),
+                    has_screen=bool(r["has_screen"]),
+                    has_sensors=bool(r["has_sensors"]),
+                    equipment_status=r["equipment_status"] or "sin_confirmar",
+                    equipment_tags=json.loads(r["equipment_tags_json"] or "[]"),
+                    is_super_deal=bool(r["is_super_deal"]),
+                    price_evaluation=r["price_evaluation"],
+                )
+                scored = score_listing(raw, settings)
+                if scored is None:
+                    if r["user_status"] != "favorite":
+                        conn.execute("DELETE FROM listings WHERE id = ?", (rid,))
+                        removed += 1
+                    continue
+
+                conn.execute(
+                    """
+                    UPDATE listings SET
+                        fuel = ?,
+                        dgt_label = ?,
+                        score = ?,
+                        score_breakdown_json = ?,
+                        pros_json = ?,
+                        warnings_json = ?,
+                        is_exception = ?,
+                        exception_reason = ?,
+                        exception_worthy = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        raw.fuel,
+                        raw.dgt_label,
+                        scored.score,
+                        json.dumps(scored.score_breakdown, ensure_ascii=False),
+                        json.dumps(scored.pros, ensure_ascii=False),
+                        json.dumps(scored.warnings, ensure_ascii=False),
+                        1 if scored.is_exception else 0,
+                        scored.exception_reason,
+                        1 if scored.exception_worthy else 0,
+                        rid,
+                    ),
+                )
+                rescored += 1
+
+        return {"removed": removed, "rescored": rescored, "fixed_fuel": fixed_fuel}
 
     def get_stats(self) -> dict[str, Any]:
         with self.connect() as conn:

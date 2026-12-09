@@ -151,3 +151,41 @@ def test_autocasion_rejects_manual_mg_zs():
     </body></html>
     """
     assert _parse_autocasion_page(fake_html) == []
+
+
+def test_normalize_fuel_seats_and_autoscout_comments_cash():
+    from bot_coche.scrapers.base import (
+        extract_cash_and_financed_prices,
+        is_fewer_than_5_seats,
+        normalize_fuel,
+    )
+
+    assert normalize_fuel("gasoline", "Opel Mokka 1.2 Turbo elevalunas eléctricos espejos eléctricos") == "Gasolina"
+    assert normalize_fuel("", "Peugeot 3008 1.5 Blue-HDi GT Line retrovisores eléctricos") == "Diésel"
+    assert normalize_fuel("", "Renault Twingo electric drive 60 kW") == "Eléctrico"
+
+    cash, fin, eff, fin_only = extract_cash_and_financed_prices(
+        "Comentarios Precio al contado: 15450 euros Condiciones de la financiación", 13700
+    )
+    assert cash == 15450
+    assert fin is None
+    assert eff == 15450
+    assert fin_only is False
+
+    assert is_fewer_than_5_seats("Renault Twingo electric drive 60 kW", "Renault", "Twingo") is True
+    assert is_fewer_than_5_seats("Toyota Aygo X Cross 1.0 Play", "Toyota", "Aygo X") is True
+    assert is_fewer_than_5_seats("Fiat 500e electric drive 70 kW", "Fiat", "500e") is True
+    assert is_fewer_than_5_seats("Smart Forfour EQ", "Smart", "Forfour") is True
+    assert is_fewer_than_5_seats("Dacia Spring Electric", "Dacia", "Spring") is True
+    assert is_fewer_than_5_seats("Leapmotor T03", "Leapmotor", "T03") is True
+    assert is_fewer_than_5_seats("Peugeot 208 1.2", "Peugeot", "208", "4 plazas") is True
+
+    assert is_fewer_than_5_seats("Fiat 500X 1.0 Firefly", "Fiat", "500X") is False
+    assert is_fewer_than_5_seats("Toyota Yaris 1.5 Hybrid", "Toyota", "Yaris") is False
+    assert is_fewer_than_5_seats("Peugeot 208 1.2 Style", "Peugeot", "208", "plazas 5 puertas 5") is False
+
+    from bot_coche.scrapers.base import is_manual_car
+
+    assert is_manual_car("MG MG3 1.5 115CV Comfort MT", "", "Automático", "") is True
+    assert is_manual_car("MG MG3 1.5 Comfort", "", "Automático", "Gasolina 115cv") is True
+    assert is_manual_car("MG 3 1.5Hybrid+ 195cv", "", "Automático", "") is False

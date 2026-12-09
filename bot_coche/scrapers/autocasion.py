@@ -121,14 +121,14 @@ def _parse_autocasion_page(html: str) -> list[RawListing]:
     return listings
 
 
-def fetch_autocasion(settings: Settings, max_pages: int = 4) -> list[RawListing]:
+def fetch_autocasion(settings: Settings, max_pages: int = 5) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     urls = [
         f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=desc&sort=updated_at&page={p}"
         for p in range(1, max_pages + 1)
     ] + [
         f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=asc&sort=price&page={p}"
-        for p in range(1, 3)
+        for p in range(1, 4)
     ]
 
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:

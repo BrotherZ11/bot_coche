@@ -316,3 +316,168 @@ def test_canary_exclusion_baleares_penalty_and_stellantis_edcs6():
     sc_eco = score_listing(ecoblue, s)
     assert sc_eco is not None
     assert any("EcoBlue" in w for w in sc_eco.warnings)
+
+
+def test_five_seats_only_and_no_garage_ev_policy():
+    s = Settings()
+
+    for title, make, model, fuel in (
+        ("Toyota Aygo X Cross 1.0 Play", "Toyota", "Aygo X", "Gasolina"),
+        ("Renault Twingo electric drive 60 kW", "Renault", "Twingo", "Eléctrico"),
+        ("Fiat 500e electric drive 70 kW", "Fiat", "500e", "Eléctrico"),
+    ):
+        assert (
+            score_listing(
+                RawListing(
+                    source="wallapop",
+                    external_id=f"4s-{model}",
+                    url="https://example.com/4s",
+                    title=title,
+                    make=make,
+                    model=model,
+                    year=2022,
+                    km=20000,
+                    effective_price=12500,
+                    price_cash=12500,
+                    fuel=fuel,
+                    province="Málaga",
+                ),
+                s,
+            )
+            is None
+        )
+
+    # Electricos cortos/medios deben rechazarse por no tener garaje en Malaga
+    for title, make, model in (
+        ("Renault Zoe R110", "Renault", "Zoe"),
+        ("Peugeot e-208 Allure", "Peugeot", "e-208"),
+    ):
+        assert (
+            score_listing(
+                RawListing(
+                    source="autoscout24",
+                    external_id=f"ev-{model}",
+                    url="https://example.com/ev",
+                    title=title,
+                    make=make,
+                    model=model,
+                    year=2022,
+                    km=35000,
+                    effective_price=13500,
+                    price_cash=13500,
+                    fuel="Eléctrico",
+                    power_hp=136,
+                    province="Málaga",
+                ),
+                s,
+            )
+            is None
+        )
+
+    # Electrico de gran autonomia (64 kWh) si puede entrar, pero penalizado por falta de garaje frente a Yaris Hybrid
+    kona_ev = RawListing(
+        source="autoscout24",
+        external_id="ev-kona64",
+        url="https://example.com/kona64",
+        title="Hyundai Kona Eléctrico 64 kWh 204 CV Style",
+        make="Hyundai",
+        model="Kona",
+        year=2022,
+        km=42000,
+        effective_price=13500,
+        price_cash=13500,
+        fuel="Eléctrico",
+        power_hp=204,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc_kona = score_listing(kona_ev, s)
+    assert sc_kona is not None
+    assert any("sin garaje" in w for w in sc_kona.warnings)
+
+    yaris_hev = RawListing(
+        source="coches_com",
+        external_id="yaris-cmp",
+        url="https://example.com/yaris-cmp",
+        title="Toyota Yaris 1.5 Hybrid Active Tech",
+        make="Toyota",
+        model="Yaris",
+        year=2022,
+        km=42000,
+        effective_price=13500,
+        price_cash=13500,
+        fuel="Híbrido",
+        power_hp=116,
+        province="Málaga",
+        has_camera=True,
+        has_screen=True,
+    )
+    sc_yaris = score_listing(yaris_hev, s)
+    assert sc_yaris is not None
+    assert sc_yaris.score > sc_kona.score
+
+
+def test_salvage_flooded_fake_km_and_reused_ad_rejected():
+    s = Settings()
+
+    salvage_dealer = RawListing(
+        source="autoscout24",
+        external_id="sal-1",
+        url="https://example.com/sal-1",
+        title="SEAT Ateca 1.5 EcoTSI S&S Style DSG",
+        make="SEAT",
+        model="Ateca",
+        year=2021,
+        km=45000,
+        effective_price=5900,
+        price_cash=5900,
+        seller_name="PERITACIONES AUTOVENTA A PROFESIONALES,S.L",
+    )
+    assert score_listing(salvage_dealer, s) is None
+
+    flooded = RawListing(
+        source="autoscout24",
+        external_id="fld-1",
+        url="https://example.com/fld-1",
+        title="Lexus LBX Emotion",
+        make="Lexus",
+        model="LBX",
+        year=2026,
+        km=10,
+        effective_price=9999,
+        fuel="Híbrido",
+        description="SE INUNDÓ CASI COMPLETO, NO DA CONTACTO!",
+    )
+    assert score_listing(flooded, s) is None
+
+    missing_zeros_km = RawListing(
+        source="wallapop",
+        external_id="km-140",
+        url="https://example.com/km-140",
+        title="Toyota Yaris 2018",
+        make="Toyota",
+        model="Yaris",
+        year=2018,
+        km=140,
+        effective_price=9999,
+        price_cash=9999,
+        fuel="Híbrido",
+        description="Año 2018 con 140.000 kms",
+    )
+    assert score_listing(missing_zeros_km, s) is None
+
+    reused_ad = RawListing(
+        source="wallapop",
+        external_id="reuse-1",
+        url="https://example.com/reuse-1",
+        title="Alpine A390 2025",
+        make="Alpine",
+        model="A390",
+        year=2025,
+        km=25000,
+        effective_price=5500,
+        price_cash=5500,
+        description="Mercedes-Benz clase B automático año 2010, 250.000km",
+    )
+    assert score_listing(reused_ad, s) is None

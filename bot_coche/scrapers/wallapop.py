@@ -111,19 +111,61 @@ def _parse_wallapop_item(item: dict) -> RawListing | None:
     )
 
 
-def fetch_wallapop(settings: Settings, max_pages_per_query: int = 2) -> list[RawListing]:
+def fetch_wallapop(settings: Settings, max_pages_per_query: int = 3) -> list[RawListing]:
     headers = {**DEFAULT_HEADERS, "X-DeviceOS": "0", "Accept": "application/json"}
-    queries = [
+    queries: list[dict[str, object]] = [
         {
-            "name": "andalucia",
+            "name": "andalucia_recientes",
             "latitude": 36.7462,
             "longitude": -5.1612,
             "distance": 220000,
+            "order_by": "newest",
+            "min_sale_price": 4500,
+            "pages": max_pages_per_query,
         },
         {
-            "name": "espana",
+            "name": "andalucia_chollos",
+            "latitude": 36.7462,
+            "longitude": -5.1612,
+            "distance": 220000,
+            "order_by": "price_low_to_high",
+            "min_sale_price": 5000,
+            "pages": 2,
+        },
+        {
+            "name": "espana_recientes",
             "latitude": 40.4168,
             "longitude": -3.7038,
+            "order_by": "newest",
+            "min_sale_price": 4500,
+            "pages": max_pages_per_query,
+        },
+        {
+            "name": "espana_hibrido",
+            "latitude": 40.4168,
+            "longitude": -3.7038,
+            "keywords": "automatico hibrido",
+            "order_by": "newest",
+            "min_sale_price": 5000,
+            "pages": 2,
+        },
+        {
+            "name": "espana_camara",
+            "latitude": 40.4168,
+            "longitude": -3.7038,
+            "keywords": "automatico camara",
+            "order_by": "newest",
+            "min_sale_price": 5000,
+            "pages": 2,
+        },
+        {
+            "name": "espana_km0",
+            "latitude": 40.4168,
+            "longitude": -3.7038,
+            "keywords": "km0 automatico",
+            "order_by": "newest",
+            "min_sale_price": 6500,
+            "pages": 1,
         },
     ]
 
@@ -135,17 +177,21 @@ def fetch_wallapop(settings: Settings, max_pages_per_query: int = 2) -> list[Raw
                 "category_id": 100,
                 "latitude": q["latitude"],
                 "longitude": q["longitude"],
+                "min_sale_price": q.get("min_sale_price", 4500),
                 "max_sale_price": settings.exception_max_price_eur,
                 "max_km": settings.exception_max_km,
                 "min_year": settings.min_year,
                 "gearbox": "automatic",
-                "order_by": "newest",
+                "order_by": q.get("order_by", "newest"),
             }
             if "distance" in q:
                 params["distance"] = q["distance"]
+            if "keywords" in q:
+                params["keywords"] = q["keywords"]
 
             next_page: str | None = None
-            for page in range(max_pages_per_query):
+            n_pages = int(q.get("pages") or max_pages_per_query)
+            for _ in range(n_pages):
                 req_params = {"next_page": next_page} if next_page else params
                 resp = client.get(WALLAPOP_API_URL, params=req_params)
                 resp.raise_for_status()

@@ -233,3 +233,30 @@ def test_fleet_clone_dedup_and_clean_db(tmp_path):
     all_rows = db.get_all_listings_for_export()
     assert len(all_rows) == 1
     assert any(a["url"] == "https://www.coches.com/y2" for a in all_rows[0]["alt_urls"])
+
+
+def test_reconcile_and_rescore_purges_4seats_and_fixes_electric_mokka(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "reconcile.db")
+
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO listings (
+                source, external_id, fingerprint, url, title, make, model, year, km,
+                effective_price, price_cash, fuel, dgt_label, province, description, score,
+                first_seen_at, last_seen_at
+            ) VALUES
+            ('wallapop', 'wp-aygo', 'fp-aygo', 'https://es.wallapop.com/item/aygo', 'Toyota Aygo X Cross 1.0 Play', 'Toyota', 'Aygo X', 2023, 6340, 15399, 15399, 'Eléctrico', '0', 'Madrid', 'Elevalunas eléctricos', 78, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'),
+            ('wallapop', 'wp-mokka', 'fp-mokka', 'https://es.wallapop.com/item/mokka', 'Opel Mokka 1.2 Turbo GS Line', 'Opel', 'Mokka', 2022, 73643, 14499, 14499, 'Eléctrico', '0', 'Barcelona', 'Gasolina automático con elevalunas eléctricos', 74, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')
+            """
+        )
+
+    res = db.reconcile_and_rescore_db(s)
+    assert res["removed"] == 1
+    assert res["fixed_fuel"] >= 1
+    rows = db.get_all_listings_for_export()
+    assert len(rows) == 1
+    assert rows[0]["external_id"] == "wp-mokka"
+    assert rows[0]["fuel"] == "Gasolina"
+    assert rows[0]["dgt_label"] == "C"

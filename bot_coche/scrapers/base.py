@@ -319,6 +319,14 @@ def is_manual_car(
         r"eat[68]|tiptronic|s-?tronic|7g-?dct|steptronic|edcs\d?|powershift|multitronic|"
         r"e-tech|hybrid\+?|hibrido|100%\s*electrico|vehiculo\s+electrico)\b"
     )
+    if re.search(r"\b(?:[56]\s*)?mt\b", tv_norm) and not re.search(auto_markers, tv_norm):
+        return True
+    if (
+        re.search(r"\bmg\s*3\b", tv_norm)
+        and re.search(r"\b1\.5\b", tv_norm)
+        and not re.search(r"\b(?:hybrid|hibrid|hev|auto|automatic|cvt)\b", f"{tv_norm} {desc_clean}")
+    ):
+        return True
     if re.search(r"\bmanual\b", tv_norm) and not re.search(auto_markers, tv_norm):
         return True
 
@@ -410,17 +418,18 @@ def extract_cash_and_financed_prices(
     financed: int | None = None
 
     cash_patterns = [
-        r"(?:precio\s*)?(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"sin\s*financiar\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado",
+        r"(?:precio\s*(?:pago\s*)?|p\.?v\.?p\.?\s*)(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:al\s*)?contado\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"sin\s*financiar\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?(?:al\s*)?contado",
     ]
     fin_patterns = [
-        r"(?:precio\s*)?(?:alternativo\s*)?(?:oferta\s*)?(?:de\s*)?financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"(?:precio\s*)?(?:oferta\s*)?financiado(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"sujet[oa]\s*a\s*financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"financiando(?:\s*el\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"precio\s*con\s*financiaci[oó]n\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?",
-        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*€?\s*[:\-|\s]*(?:precio\s*)?financiado",
+        r"(?:precio\s*)?(?:alternativo\s*)?(?:oferta\s*)?(?:de\s*)?financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(?:precio\s*)?(?:oferta\s*)?financiado(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"sujet[oa]\s*a\s*financiaci[oó]n(?:\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"financiando(?:\s*el\s*100%)?\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"precio\s*con\s*financiaci[oó]n\s*[:\-|\s]*(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?",
+        r"(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})\s*(?:€|euros?\b|eur\b)?\s*[:\-|\s]*(?:precio\s*)?financiado",
     ]
 
     for pat in cash_patterns:
@@ -529,21 +538,118 @@ def infer_dgt_label(fuel: str, year: int | None, explicit_label: str = "") -> st
     return ""
 
 
+_ELECTRIC_EQUIP_NOISE = (
+    r"(?:elevalunas|espejos?|retrovisores?|freno(?:\s+de\s+(?:mano|estacionamiento))?|"
+    r"asientos?|techo|porton|maletero|direccion|cierre|ajuste|regulacion|volante|"
+    r"cortinillas?|cristales?|ventanillas?|lunas?|calefaccion|toma|enchufe|bloqueo|"
+    r"plegado|abatimiento)\s+electric[oa]s?",
+    r"electric[oa]s?\s+(?:plegables?|calefactables?|abatibles?|delanteros?|traseros?)",
+)
+
+
+def is_fewer_than_5_seats(title: str, make: str = "", model: str = "", description: str = "") -> bool:
+    """Detecta coches de 2, 3 o 4 plazas (strictly <5 plazas)."""
+    tm = strip_accents(f"{make} {model} {title}").lower()
+    desc = strip_accents(description or "").lower()
+    combined = f"{tm} {desc}"
+
+    if re.search(
+        r"(?:\b[234]\s*plazas\b|\bplazas\s*[:\-]?\s*[234]\b|\b[234]\s*(?:seats?|ocupantes)\b|\bbiplaza\b|\b(?:dos|cuatro)\s+plazas\b)",
+        combined,
+    ) and not re.search(r"\b5\s*plazas\b|\bplazas\s*[:\-]?\s*5\b", combined):
+        return True
+
+    fewer_models = (
+        r"\bsmart\s+(?:fortwo|forfour|eq\s*for|cabrio|coupe)\b",
+        r"\bfortwo\b|\bforfour\b",
+        r"\bfiat\s+500(?:e|c)?\b(?!\s*[xl]\b)",
+        r"\babarth\s+(?:500|595|695)\b",
+        r"\b(?:renault\s+)?twingo\b",
+        r"\b(?:toyota\s+)?aygo\b",
+        r"\btoyota\s+iq\b",
+        r"\b(?:dacia\s+)?spring\b",
+        r"\bleapmotor\s+t03\b",
+        r"\b(?:peugeot\s+10[78]|citroen\s+c1|citroen\s+c-?zero|peugeot\s+ion|i-?miev)\b",
+        r"\b(?:vw|volkswagen)\s+(?:e-?)?up!?\b|\bseat\s+mii\b|\bskoda\s+citigo\b",
+        r"\bbmw\s+i3\b|\bhonda\s+e\b|\bopel\s+adam\b|\bhyundai\s+inster\b|\bbyd\s+dolphin\s+surf\b",
+        r"\b(?:mazda\s+mx-?5|fiat\s+124|bmw\s+z4|audi\s+tt|porsche\s+(?:boxster|cayman))\b",
+        r"\bmini\b.*(?:\b3\s*p(?:uertas)?\b|\bcabrio\b|\bcooper\s+se\b)",
+    )
+    return any(re.search(pat, tm) for pat in fewer_models)
+
+
+def is_long_range_ev(title: str, make: str = "", model: str = "", description: str = "") -> bool:
+    """True solo para electricos puros de gran autonomia (>= ~58-64 kWh / >= 380-450 km WLTP)."""
+    combined = strip_accents(f"{make} {model} {title} {description}").lower()
+    if any(k in combined for k in ("tesla model 3", "model 3", "model y", "ioniq 5", "ioniq 6", "kia ev6", "ev3", "byd atto 3", "scenic e-tech")):
+        return True
+    if re.search(r"\b(?:vw\s+)?id\.?[34]\b|\bcupra\s+born\b", combined):
+        return not bool(re.search(r"\b45\s*kwh\b", combined))
+    if re.search(r"\bmg\s*4\b|\bmg4\b", combined):
+        return not bool(re.search(r"\b51\s*kwh\b", combined))
+    if any(k in combined for k in ("kona", "niro")) and re.search(r"\b(?:64|65)\s*kwh\b|\b204\s*cv\b|\b150\s*kw\b|\blong\s*range\b", combined):
+        return True
+    if "megane" in combined and re.search(r"\b(?:60\s*kwh|ev60|220\s*cv)\b", combined):
+        return True
+    if "byd dolphin" in combined and "surf" not in combined and re.search(r"\b(?:60|60\.4)\s*kwh\b|\b204\s*cv\b", combined):
+        return True
+    if "volvo ex30" in combined and re.search(r"\b69\s*kwh\b|\bextended\b", combined):
+        return True
+    return False
+
+
 def normalize_fuel(raw_fuel: str, text: str = "") -> str:
-    combined = strip_accents(f"{raw_fuel} {text}").lower()
+    raw_f = strip_accents(raw_fuel or "").lower().strip()
+    cleaned_text = strip_accents(text or "").lower()
+    for pat in _ELECTRIC_EQUIP_NOISE:
+        cleaned_text = re.sub(pat, " ", cleaned_text)
+
+    combined = f"{raw_f} {cleaned_text}"
+
+    # 1. Hibrido enchufable (PHEV)
     if any(k in combined for k in ("enchufable", "phev", "plug-in", "plug in")):
         return "Híbrido Enchufable"
-    if any(k in combined for k in ("100% electric", "electrico", "electric", "bev")):
-        if "hibrid" not in combined and "hybrid" not in combined:
-            return "Eléctrico"
-    if any(k in combined for k in ("hibrid", "hybrid", "e-tech", "hev", "mhev", "mild hybrid")):
+
+    # 2. Hibrido / Mild-Hybrid (HEV / MHEV)
+    is_pure_megane_ev = (
+        "megane" in combined
+        and "e-tech" in combined
+        and any(k in combined for k in ("electric", "ev60", "ev40", "60 kwh"))
+        and "gasolina" not in combined
+        and "hibrid" not in combined
+    )
+    if (
+        any(k in combined for k in ("hibrid", "hybrid", "mhev", "mild hybrid", "electro-gasolina", "electro/gasolina", "gasolina/electric", "edcs6", "48v"))
+        or re.search(r"\bhev\b", combined)
+        or ("e-tech" in combined and not is_pure_megane_ev)
+    ):
         return "Híbrido"
-    if "glp" in combined or "bifuel" in combined:
-        return "GLP"
-    if "diesel" in combined or "tdi" in combined or "hdi" in combined or "dci" in combined or "cdti" in combined:
+
+    # 3. Fuente estructurada fiable (Wallapop attrs.engine, AutoScout24 veh.fuel, Coches.com fuel)
+    if raw_f and raw_f not in ("other", "others", "otro", "otros", "-"):
+        if any(k in raw_f for k in ("diesel", "gasoil", "gasoleo")):
+            return "Diésel"
+        if any(k in raw_f for k in ("glp", "gnc", "bifuel", "autogas")):
+            return "GLP"
+        if any(k in raw_f for k in ("gasolina", "gasoline", "petrol", "benzin")):
+            return "Gasolina"
+        if "electric" in raw_f or re.search(r"\b(?:ev|bev)\b", raw_f):
+            return "Eléctrico"
+
+    # 4. Respaldo sobre texto limpio: combustion primero antes que electrico
+    if re.search(r"\b(?:diesel|gasoil|gasoleo|tdi|hdi|bluehdi|blue-hdi|dci|cdti|crdi|jtd|multijet|ecoblue)\b", cleaned_text):
         return "Diésel"
-    if "gasolina" in combined or "tsi" in combined or "tfsi" in combined or "puretech" in combined or "ecoboost" in combined or "tce" in combined:
+    if re.search(r"\b(?:gasolina|gasoline|petrol|tsi|tfsi|puretech|ecoboost|tce|tgdi|t-gdi|vti|vtec|skyactiv|firefly)\b", cleaned_text):
         return "Gasolina"
+    if re.search(r"\b(?:glp|gnc|gnl|bifuel|autogas|gas\s+natural)\b", cleaned_text):
+        return "GLP"
+    if re.search(
+        r"\b(?:100%\s*electric[oa]?|coche\s+electric[oa]|vehiculo\s+electric[oa]|motor\s+electric[oa]|"
+        r"electric\s+drive|bev|e-208|e-2008|corsa-e|mokka-e|500e|zoe|id\.?3|id\.?4|mg4|leaf|mx-30|eq\s+for)\b",
+        cleaned_text,
+    ):
+        return "Eléctrico"
+
     return (raw_fuel or "").strip().title()
 
 

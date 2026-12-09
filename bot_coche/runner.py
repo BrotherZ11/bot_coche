@@ -143,6 +143,13 @@ def run_scan(
             source_stats[src] = {"status": "error", "found": 0, "new": 0, "error": err}
             db.record_source_run(src, started, finished, "error", 0, 0, err)
 
+    existing_keys = {(r.source, r.external_id) for r in all_raw}
+    unverified_cached = [
+        r for r in db.get_unverified_autoscout_rows(25)
+        if (r.source, r.external_id) not in existing_keys
+    ]
+    all_raw.extend(unverified_cached)
+
     enriched = enrich_listings(all_raw, settings)
 
     total_scored = 0
@@ -154,6 +161,7 @@ def run_scan(
     for raw in all_raw:
         scored = score_listing(raw, settings)
         if scored is None:
+            db.delete_by_source_key(raw.source, raw.external_id)
             continue
         total_scored += 1
         listing_id, is_new, drop_delta = db.upsert_listing(scored)
@@ -181,6 +189,7 @@ def run_scan(
         db.prune_stale_listings(max_age_days=7)
 
     db.deduplicate_and_clean_db()
+    db.reconcile_and_rescore_db(settings)
 
     top10_rows = db.get_listings(tab="ranking", limit=10)
     rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}

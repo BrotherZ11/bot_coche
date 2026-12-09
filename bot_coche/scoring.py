@@ -10,6 +10,8 @@ from .scrapers.base import (
     has_no_financing_obligation,
     infer_dgt_label,
     is_andalusia,
+    is_fewer_than_5_seats,
+    is_long_range_ev,
     is_manual_car,
     normalize_province,
     strip_accents,
@@ -46,7 +48,11 @@ LARGE_VEHICLE_MARKERS = (
 DAMAGED_KEYWORDS = (
     "averiado", "averia grave", "siniestro", "siniestrado", "para piezas",
     "despiece", "no arranca", "golpe frontal", "golpe trasero", "caja rota",
-    "cambio roto", "motor roto", "culata", "inundado", "accidentado",
+    "cambio roto", "motor roto", "culata", "inundado", "inundacion", "se inundo",
+    "dana", "accidentado", "para reparar", "a reparar", "no da contacto",
+    "siniestradosyaveriados", "peritacion", "autoventa a profesionales",
+    "venta a profesionales", "solo profesionales", "airbag saltado",
+    "airbags saltados", "chasis doblado", "desguace", "[averiado/siniestro]",
 )
 
 MICROCARS = (
@@ -83,7 +89,7 @@ def _is_manual_rejected(raw: RawListing) -> bool:
 
 
 def _is_damaged(raw: RawListing) -> bool:
-    combined = _norm(f"{raw.title} {raw.version} {raw.description}")
+    combined = _norm(f"{raw.title} {raw.version} {raw.seller_name} {raw.description}")
     return any(kw in combined for kw in DAMAGED_KEYWORDS)
 
 
@@ -109,11 +115,26 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     effective_price = raw.effective_price or raw.price_cash or raw.price_listed or raw.price_financed
     if effective_price is None or effective_price > settings.exception_max_price_eur:
         return None
+    if raw.km is not None and 50 <= raw.km <= 999 and raw.year is not None and raw.year <= 2024:
+        # En Wallapop/AutoScout muchos particulares ponen "140 km" en vez de "140.000 km"
+        raw.km = raw.km * 1000
+    if raw.km is not None and raw.km < 50 and raw.year is not None and raw.year <= 2023:
+        return None
     if raw.km is not None and raw.km > settings.exception_max_km:
         return None
     if raw.year is not None and raw.year < settings.min_year:
         return None
+    desc_norm = _norm(raw.description)
+    for m_km in re.finditer(r"\b(\d{2,3})[.\s](\d{3})\s*kms?\b", desc_norm):
+        real_km = int(f"{m_km.group(1)}{m_km.group(2)}")
+        if settings.exception_max_km < real_km < 900000:
+            return None
+    for m_yr in re.finditer(r"\ba[nñ]o\s+(?:de\s+fabricaci[oó]n\s*[:\-]?\s*)?(199\d|20[0-2]\d)\b", desc_norm):
+        if int(m_yr.group(1)) < settings.min_year:
+            return None
     if _is_manual_rejected(raw) or _is_damaged(raw) or _is_microcar_or_hook(raw, effective_price):
+        return None
+    if is_fewer_than_5_seats(raw.title, raw.make, raw.model, raw.description):
         return None
 
     # Regla economica estricta: si solo conocemos precio financiado, estimar contado (+12%) y descartar si pasa del limite
@@ -136,6 +157,10 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     dgt = infer_dgt_label(raw.fuel, raw.year, raw.dgt_label)
     if dgt:
         raw.dgt_label = dgt
+
+    is_ev = _norm(raw.fuel) == "electrico"
+    if is_ev and not is_long_range_ev(raw.title, raw.make, raw.model, raw.description):
+        return None
 
     pros: list[str] = []
     warnings: list[str] = []
@@ -176,6 +201,9 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         warnings.append(
             f"⚠️ Solo precio financiado ({effective_price:,} €): estimado al contado ~{est:,} € — confirmar antes de comprar".replace(",", ".")
         )
+    elif raw.source == "autoscout24" and raw.seller_type != "particular" and raw.price_cash is None:
+        val_score -= 4
+        warnings.append("⚠️ Precio contado pendiente de confirmar en ficha (puede ser oferta financiada)")
     elif has_no_financing_obligation(raw.description):
         val_score += 2
         pros.append("💵 Sin obligación de financiar")
@@ -217,7 +245,6 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
 
     hp = raw.power_hp
     is_toyota_hybrid = ("toyota" in model_norm or "lexus" in model_norm) and "hibrid" in _norm(raw.fuel)
-    is_ev = _norm(raw.fuel) == "electrico" or "electrico" in _norm(raw.fuel)
 
     if hp is not None:
         if 100 <= hp <= 165:
@@ -234,16 +261,11 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         road_score = 6 if is_toyota_hybrid else 5
 
     if is_ev:
-        # Los electricos funcionan genial en sierra/regeneracion, pero avisar para viajes largos
-        if any(m in model_norm for m in ("kona", "niro", "id.3", "id3", "mg4", "model 3", "e-2008", "leaf")):
-            road_score = max(road_score, 7)
-            warnings.append("100% eléctrico: planificar recarga en viajes largos")
-        else:
-            road_score = min(road_score, 5)
-            warnings.append("Eléctrico urbano: revisar autonomía real para Ronda–Málaga y viajes")
+        road_score = min(road_score, 5)
+        warnings.append("⚡ 100% eléctrico (buena autonomía, pero sin garaje en Málaga dependerás de cargadores públicos)")
 
     if dgt in ("0", "ECO"):
-        dgt_score = 5
+        dgt_score = 3 if is_ev else 5
         pros.append(f"Etiqueta {dgt} (ZBE Málaga sin restricciones)")
     elif dgt == "C":
         dgt_score = 3
@@ -372,6 +394,9 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         loc_score = 2
 
     total_score = max(0, min(100, val_score + km_score + profile_score + eq_score + rel_score + loc_score))
+    if is_ev:
+        total_score = max(0, total_score - 12)
+        has_critical_reliability_warning = True
 
     # Regla de excepcion (> 15.000 EUR o > 100.000 km)
     over_price = effective_price > settings.max_price_eur
