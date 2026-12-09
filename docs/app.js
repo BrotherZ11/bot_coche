@@ -717,24 +717,154 @@ async function testTelegram() {
   alert(d.ok ? "✅ Mensaje de prueba enviado a tu Telegram." : "❌ " + (d.error || "No se pudo enviar."));
 }
 
+function toggleManualWatchlist() {
+  const box = document.getElementById("w-manual-box");
+  if (box) box.classList.toggle("hidden");
+}
+
+function collectManualOverrides() {
+  const ov = {};
+  const val = id => (document.getElementById(id)?.value || "").trim();
+  if (val("w-title")) ov.title = val("w-title");
+  if (val("w-price")) ov.price_cash = Number(val("w-price"));
+  if (val("w-km")) ov.km = Number(val("w-km"));
+  if (val("w-year")) ov.year = Number(val("w-year"));
+  if (val("w-prov")) ov.province = val("w-prov");
+  if (val("w-fuel")) ov.fuel = val("w-fuel");
+  if (document.getElementById("w-cam")?.checked) ov.has_camera = true;
+  if (document.getElementById("w-scr")?.checked) ov.has_screen = true;
+  return ov;
+}
+
+function buildGitHubIssueUrl(url, ov) {
+  const repo = document.body.dataset.repo || "https://github.com/BrotherZ11/bot_coche";
+  const lines = [`url: ${url}`];
+  if (ov.title) lines.push(`title: ${ov.title}`);
+  if (ov.price_cash) lines.push(`price_cash: ${ov.price_cash}`);
+  if (ov.km != null) lines.push(`km: ${ov.km}`);
+  if (ov.year) lines.push(`year: ${ov.year}`);
+  if (ov.province) lines.push(`province: ${ov.province}`);
+  if (ov.fuel) lines.push(`fuel: ${ov.fuel}`);
+  if (ov.has_camera) lines.push("camera: true");
+  if (ov.has_screen) lines.push("screen: true");
+  const title = `[COCHE] ${ov.title || url.slice(0, 70)}`;
+  const qs = new URLSearchParams({ labels: "add-car", title, body: lines.join("\n") });
+  return `${repo}/issues/new?${qs.toString()}`;
+}
+
+function renderWatchlistResult(d, url, ov, fromStaticBridge) {
+  const box = document.getElementById("w-result");
+  if (!box) return;
+  box.className = "analysis-result-card";
+  const ghUrl = buildGitHubIssueUrl(url, ov);
+
+  if (d && d.accepted && d.item) {
+    const it = d.item;
+    const rankStr = d.rank_pos ? `Puesto <strong>#${d.rank_pos}</strong> de ${d.total_ranking || "?"}` : (it.is_exception ? "Guardado en <strong>Excepciones</strong>" : "Añadido al catálogo");
+    const pros = (it.pros || []).slice(0, 3).map(esc).join(" · ");
+    const warns = (it.warnings || []).slice(0, 3).map(esc).join(" · ");
+    box.classList.add("analysis-ok");
+    box.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
+        <div>
+          <strong>✅ ${esc(it.title)}</strong> · 🏆 <strong>${it.score}/100</strong> · ${rankStr}
+          <div class="muted-sm">💶 ${fmtEur(it.effective_price)} · 🛣 ${fmtKm(it.km)} · 📅 ${it.year || "N/D"} · ⛽ ${esc(it.fuel || "-")} · 📍 ${esc(it.province || "España")}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" onclick="openModal(${it.id})">🔍 Ver ficha completa</button>
+          ${MODE === "static" ? `<a class="btn btn-sm" href="${esc(ghUrl)}" target="_blank" rel="noopener">☁️ Guardar en GitHub 24/7</a>` : ""}
+        </div>
+      </div>
+      ${pros ? `<div class="pros" style="margin-top:6px;">✅ ${pros}</div>` : ""}
+      ${warns ? `<div class="warns" style="margin-top:3px;">⚠️ ${warns}</div>` : ""}
+    `;
+    box.classList.remove("hidden");
+    return;
+  }
+
+  const reason = (d && (d.rejection_reason || d.error)) || "No se pudo completar el análisis automático.";
+  const ext = (d && d.extracted) || null;
+  box.classList.add(d && d.analyzed ? "analysis-err" : "analysis-warn");
+  box.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
+      <div>
+        <strong>${d && d.analyzed ? "❌ Descartado por filtros:" : "⚠️ Análisis automático incompleto:"}</strong> ${esc(reason)}
+        ${ext ? `<div class="muted-sm">Extraído: ${esc(ext.title || "")} · ${fmtEur(ext.effective_price)} · ${fmtKm(ext.km)} · ${ext.year || "N/D"} · ${esc(ext.fuel || "-")}</div>` : ""}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" type="button" onclick="document.getElementById('w-manual-box').classList.remove('hidden')">⚙️ Completar datos manuales</button>
+        ${MODE === "static" ? `<a class="btn btn-sm btn-primary" href="${esc(ghUrl)}" target="_blank" rel="noopener">🚀 Analizar y publicar en GitHub 24/7</a>` : ""}
+      </div>
+    </div>
+  `;
+  box.classList.remove("hidden");
+}
+
 async function addWatchlistUrl() {
   const input = document.getElementById("w-url");
   const msg = document.getElementById("w-msg");
-  const url = input.value.trim();
+  const btn = document.getElementById("btn-w-add");
+  const url = (input.value || "").trim();
   if (!url) return;
-  msg.textContent = "Analizando enlace...";
-  const r = await fetch("/api/watchlist", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
-  });
-  const d = await r.json();
-  if (d.analyzed) {
-    msg.textContent = `✅ Añadido: ${d.item.title} (${d.item.score}/100)`;
-    input.value = "";
-    await loadAllData();
-  } else {
-    msg.textContent = d.error || "Guardado para próximos escaneos.";
+
+  const ov = collectManualOverrides();
+  if (btn) btn.disabled = true;
+  msg.textContent = "Analizando y valorando enlace...";
+
+  const targetEndpoint = MODE === "local" ? "/api/watchlist" : "http://127.0.0.1:8765/api/watchlist";
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), MODE === "local" ? 20000 : 4500);
+    const r = await fetch(targetEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, overrides: ov }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const d = await r.json();
+    renderWatchlistResult(d, url, ov, MODE === "static");
+    if (d.accepted && d.item) {
+      msg.textContent = `✅ Añadido: ${d.item.title} (${d.item.score}/100)`;
+      if (MODE === "local") {
+        await loadAllData();
+      } else {
+        const idx = allItems.findIndex(x => x.id === d.item.id || x.url === d.item.url);
+        const enrichedItem = {
+          ...d.item,
+          _andalucia: isAndalucia(d.item),
+          _critical: hasCriticalWarning(d.item),
+          _new24: true,
+          _baleares: isBaleares(d.item),
+          _setenilEst: estimatedSetenilPrice(d.item),
+        };
+        if (idx >= 0) allItems[idx] = enrichedItem;
+        else allItems.unshift(enrichedItem);
+        populateDynamicSelects();
+        applyFiltersAndRender();
+      }
+      input.value = "";
+    } else {
+      msg.textContent = d.rejection_reason || d.error || "Revisa el resultado abajo.";
+    }
+  } catch (_) {
+    if (MODE === "static") {
+      msg.textContent = "Servidor local no activo en este dispositivo: usa GitHub 24/7 abajo.";
+      renderWatchlistResult(
+        {
+          analyzed: false,
+          accepted: false,
+          error: "Desde el móvil o sin el servidor local encendido en este PC, pulsa 'Analizar y publicar en GitHub 24/7' (tarda ~25 s y actualiza el ranking) o reenvía el enlace al bot de Telegram.",
+        },
+        url,
+        ov,
+        false
+      );
+    } else {
+      msg.textContent = "❌ Error de red al analizar el enlace.";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
