@@ -232,9 +232,29 @@ def parse_year(value: object) -> int | None:
     if value is None:
         return None
     if isinstance(value, int):
-        return value if 1995 <= value <= 2027 else None
-    m = re.search(r"\b(199\d|20[0-2]\d)\b", str(value))
-    return int(m.group(1)) if m else None
+        return value if 1995 <= value <= 2026 else None
+
+    cleaned = strip_accents(str(value)).lower()
+    cleaned = re.sub(r"\b(?:peugeot\s+|e-)2008\b", " ", cleaned)
+    cleaned = re.sub(
+        r"\b2008\s+(?:puretech|bluehdi|blue-hdi|allure|active|gt|style|hybrid|electric|eat[68]|s&s|suv|de\s+segunda\s+mano)\b",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"\bhasta\s+(?:[a-z]+\s+de\s+)?20[2-3]\d\b", " ", cleaned)
+    cleaned = re.sub(r"\b2000\s*(?:cc|cm3|c\.c\.)\b", " ", cleaned)
+
+    for pat in (
+        r"\b(?:0?[1-9]|1[0-2])/(199\d|20[0-2]\d)\b",
+        r"\b(?:ano|matriculacion)\s*[:\-]?\s*(?:[01]?\d/)?(199\d|20[0-2]\d)\b",
+        r"\b(199\d|20[0-2]\d)\s+\d{1,3}(?:[.\s]\d{3})+\s*kms?\b",
+        r"\b(199\d|20[0-2]\d)\b",
+    ):
+        for m in re.finditer(pat, cleaned):
+            yr = int(m.group(1))
+            if 1995 <= yr <= 2026:
+                return yr
+    return None
 
 
 def parse_hp(value: object) -> int | None:

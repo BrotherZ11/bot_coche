@@ -295,3 +295,9 @@ def test_ocasionplus_slider_price_jsonld_title_and_province():
     assert parsed.effective_price == 15450
     assert parsed.power_hp == 111
     assert parsed.province == "Cáceres"
+
+
+def test_parse_year_ignores_peugeot_2008_and_warranty_years():
+    assert parse_year("Peugeot 2008 PureTech 130 S&S Allure EAT8 (130 CV) 2024 34.404 Km Garantía hasta mayo de 2027") == 2024
+    assert parse_year("Peugeot e-2008 GT 2023") == 2023
+    assert parse_year("2008") == 2008
