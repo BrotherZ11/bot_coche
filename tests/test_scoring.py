@@ -481,3 +481,163 @@ def test_salvage_flooded_fake_km_and_reused_ad_rejected():
         description="Mercedes-Benz clase B automático año 2010, 250.000km",
     )
     assert score_listing(reused_ad, s) is None
+
+
+def test_motos_buggies_rejected_and_10k_mechanical_rules():
+    s = Settings()
+
+    forza = RawListing(
+        source="coches_com",
+        external_id="forza-1",
+        url="https://example.com/forza",
+        title="Honda Forza Edicion Especial 2024",
+        make="Honda",
+        model="Forza",
+        year=2024,
+        km=3500,
+        effective_price=5800,
+        price_cash=5800,
+    )
+    buguy = RawListing(
+        source="wallapop",
+        external_id="buguy-1",
+        url="https://example.com/buguy",
+        title="buguy 700 2017 automático",
+        make="Otro",
+        model="buguy 700",
+        year=2017,
+        km=12000,
+        effective_price=4900,
+        price_cash=4900,
+    )
+    assert score_listing(forza, s) is None
+    assert score_listing(buguy, s) is None
+
+    bluehdi = score_listing(
+        RawListing(
+            source="autocasion",
+            external_id="hdi-1",
+            url="https://example.com/hdi",
+            title="Peugeot 2008 1.5 BlueHDi Allure EAT8",
+            make="Peugeot",
+            model="2008",
+            year=2019,
+            km=78000,
+            effective_price=9800,
+            price_cash=9800,
+            fuel="Diésel",
+            has_camera=True,
+        ),
+        s,
+    )
+    assert bluehdi is not None
+    assert any("1.5 BlueHDi" in w for w in bluehdi.warnings)
+
+    tce12 = score_listing(
+        RawListing(
+            source="autoscout24",
+            external_id="tce12-1",
+            url="https://example.com/tce12",
+            title="Renault Captur 1.2 TCe Zen EDC Automático",
+            make="Renault",
+            model="Captur",
+            year=2016,
+            km=74000,
+            effective_price=9500,
+            price_cash=9500,
+            fuel="Gasolina",
+        ),
+        s,
+    )
+    assert tce12 is not None
+    assert any("1.2 TCe" in w for w in tce12.warnings)
+
+    juke_cvt = score_listing(
+        RawListing(
+            source="wallapop",
+            external_id="juke-cvt",
+            url="https://example.com/juke",
+            title="Nissan Juke 1.6 Xtronic CVT Tekna Automático",
+            make="Nissan",
+            model="Juke",
+            year=2017,
+            km=71000,
+            effective_price=9600,
+            price_cash=9600,
+            fuel="Gasolina",
+        ),
+        s,
+    )
+    assert juke_cvt is not None
+    assert any("CVT Jatco/Xtronic" in w for w in juke_cvt.warnings)
+
+
+def test_dual_budget_score_10k_calibration():
+    s = Settings()
+
+    yaris_8k9 = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="y8k9",
+            url="https://example.com/y8k9",
+            title="Toyota Yaris 1.5 Hybrid Style Automático",
+            make="Toyota",
+            model="Yaris",
+            year=2018,
+            km=64000,
+            effective_price=8900,
+            price_cash=8900,
+            fuel="Híbrido",
+            province="Málaga",
+            has_camera=True,
+            has_screen=True,
+        ),
+        s,
+    )
+    yaris_10k5 = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="y10k5",
+            url="https://example.com/y10k5",
+            title="Toyota Yaris 1.5 Hybrid Feel! Automático",
+            make="Toyota",
+            model="Yaris",
+            year=2020,
+            km=42000,
+            effective_price=10500,
+            price_cash=10500,
+            fuel="Híbrido",
+            province="Málaga",
+            has_camera=True,
+            has_screen=True,
+        ),
+        s,
+    )
+    car_13k9 = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="c13k9",
+            url="https://example.com/c13k9",
+            title="Toyota Corolla 125H Active Tech Automático",
+            make="Toyota",
+            model="Corolla",
+            year=2021,
+            km=52000,
+            effective_price=13900,
+            price_cash=13900,
+            fuel="Híbrido",
+            province="Málaga",
+            has_camera=True,
+            has_screen=True,
+        ),
+        s,
+    )
+
+    assert yaris_8k9 is not None and yaris_8k9.score_10k is not None
+    assert yaris_8k9.is_exception_10k is False
+
+    assert yaris_10k5 is not None and yaris_10k5.score_10k is not None
+    assert yaris_10k5.is_exception_10k is True
+
+    assert car_13k9 is not None and car_13k9.score_10k is None
+

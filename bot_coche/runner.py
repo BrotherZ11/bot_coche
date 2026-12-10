@@ -14,7 +14,7 @@ from .config import Settings
 from .database import Database, utc_now_iso
 from .detail_enricher import enrich_listings
 from .models import RawListing
-from .notifier import TelegramNotifier, format_url_analysis_reply, should_notify_listing
+from .notifier import TelegramNotifier, format_top10_ranking, format_url_analysis_reply, should_notify_listing
 from .scoring import score_listing
 from .scrapers.andalucia_dealers import fetch_andalucia_dealers
 from .scrapers.autocasion import fetch_autocasion
@@ -74,6 +74,8 @@ def export_static_ranking(db: Database, settings: Settings) -> str:
         "settings": {
             "max_price_eur": settings.max_price_eur,
             "exception_max_price_eur": settings.exception_max_price_eur,
+            "budget10_max_price_eur": settings.budget10_max_price_eur,
+            "budget10_exception_max_price_eur": settings.budget10_exception_max_price_eur,
             "max_km": settings.max_km,
             "exception_max_km": settings.exception_max_km,
             "scan_interval_minutes": settings.scan_interval_minutes,
@@ -203,8 +205,10 @@ def run_scan(
     db.deduplicate_and_clean_db()
     db.reconcile_and_rescore_db(settings)
 
-    top10_rows = db.get_listings(tab="ranking", limit=10)
+    top10_rows = db.get_listings(tab="ranking", budget="15k", limit=10)
     rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}
+    top10_10k_rows = db.get_listings(tab="ranking", budget="10k", limit=10)
+    rank10k_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_10k_rows, 1)}
 
     if send_notifications and notifier.is_configured and pending_new_notify:
         if was_empty:
@@ -220,6 +224,7 @@ def run_scan(
             # Limitar a max 8 alertas por ciclo para no inundar el movil
             pending_new_notify.sort(key=lambda x: int(x[0].get("score") or 0), reverse=True)
             entered_top10_ids: set[int] = set()
+            entered_top10_10k_ids: set[int] = set()
             for row, drop_delta in pending_new_notify[:8]:
                 rid = int(row["id"])
                 fresh_row = db.get_listing_by_id(rid)
@@ -227,22 +232,35 @@ def run_scan(
                     continue
                 reason = "price_drop" if drop_delta > 0 else "new"
                 rank_pos = rank_by_id.get(rid)
+                rank_pos_10k = rank10k_by_id.get(rid)
                 if notifier.send_listing_alert(
                     fresh_row,
                     reason=reason,
                     price_drop_delta=drop_delta,
-                    rank_pos=rank_pos,
+                    rank_pos=rank_pos or rank_pos_10k,
                 ):
                     notified += 1
                     db.mark_notified(rid, fresh_row.get("effective_price"))
                     if rank_pos is not None:
                         entered_top10_ids.add(rid)
+                    if rank_pos_10k is not None:
+                        entered_top10_10k_ids.add(rid)
 
             if entered_top10_ids:
                 notifier.send_top10_ranking(
                     top10_rows,
                     highlight_ids=entered_top10_ids,
                     dashboard_url=settings.dashboard_public_url,
+                )
+            if entered_top10_10k_ids:
+                notifier.send_text(
+                    format_top10_ranking(
+                        top10_10k_rows,
+                        highlight_ids=entered_top10_10k_ids,
+                        dashboard_url=settings.dashboard_public_url,
+                        heading="🏷️ <b>RANKING PRESUPUESTO ≤ 10.000 € — TOP 10</b>",
+                        use_10k_score=True,
+                    )
                 )
 
     if export_static:

@@ -59,6 +59,10 @@ DAMAGED_KEYWORDS = (
 MICROCARS = (
     "twizy", "citroen ami", "topolino", "aixam", "ligier", "microcar",
     "chatenet", "casalini", "quadriciclo", "cuadriciclo", "sin carnet",
+    "forza", "xmax", "tmax", "nmax", "pcx", "sh125", "sh300", "adv350",
+    "vespa", "piaggio", "kymco", "scooter", "motocicleta", "ciclomotor",
+    "buggy", "buguy", "quad", "atv", "utv", "autocaravana", "caravana",
+    "remolque", "camion",
 )
 
 MANUAL_ONLY_PATTERNS = (
@@ -95,7 +99,7 @@ def _is_damaged(raw: RawListing) -> bool:
 
 def _is_microcar_or_hook(raw: RawListing, effective_price: int) -> bool:
     combined = _norm(f"{raw.make} {raw.model} {raw.title} {raw.version} {raw.description}")
-    if any(mc in combined for mc in MICROCARS):
+    if any(mc in combined for mc in MICROCARS) or re.search(r"\bmoto\b", combined):
         return True
     if raw.power_hp is not None and raw.power_hp < 45:
         return True
@@ -358,6 +362,23 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         has_critical_reliability_warning = True
         warnings.append("⚠️ Cambio manual pilotado (menos suave en cuestas)")
 
+    if re.search(r"\b1\.5\s*blue-?hdi\b", combined_text) and (raw.year or 2020) <= 2022:
+        rel_score -= 3
+        warnings.append("⚠️ Motor 1.5 BlueHDi (2018–2022): confirmar cambio/campaña a cadena de levas reforzada de 8 mm")
+
+    if re.search(r"\b1\.2\s*tce\b", combined_text) and (raw.year or 2016) <= 2018:
+        rel_score -= 4
+        has_critical_reliability_warning = True
+        warnings.append("⚠️ Motor 1.2 TCe (2012–2018): riesgo conocido de consumo de aceite/cadena")
+
+    if "nissan" in model_norm and ("cvt" in combined_text or "xtronic" in combined_text) and (raw.year or 2018) <= 2019:
+        rel_score -= 2
+        warnings.append("⚠️ Cambio CVT Jatco/Xtronic: exigir mantenimiento de aceite de caja cada 60.000 km")
+
+    if ("opel" in model_norm and re.search(r"\b1\.4\b", combined_text)) or re.search(r"\b1\.3\s*tce\b", combined_text):
+        rel_score += 1
+        pros.append("Mecánica probada y fiable en este rango de precio")
+
     if is_mg3_hybrid:
         rel_score -= 2
         if (raw.year or 2025) <= 2025:
@@ -426,6 +447,69 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         "ubicacion": loc_score,
     }
 
+    # Puntuacion calibrada para seccion Presupuesto <= 10.000 EUR
+    score_10k: int | None = None
+    is_exception_10k = False
+    exception_reason_10k = ""
+    exception_worthy_10k = False
+    if effective_price <= settings.budget10_exception_max_price_eur:
+        if effective_price <= 7500:
+            val10 = 18
+        elif effective_price <= 8500:
+            val10 = 16
+        elif effective_price <= 9300:
+            val10 = 14
+        elif effective_price <= settings.budget10_max_price_eur:
+            val10 = 12
+        elif effective_price <= 10600:
+            val10 = 8
+        else:
+            val10 = 5
+
+        if raw.year:
+            if raw.year >= 2020:
+                val10 += 7
+            elif raw.year >= 2018:
+                val10 += 5
+            elif raw.year >= 2016:
+                val10 += 3
+            elif raw.year >= 2014:
+                val10 += 1
+
+        if raw.is_super_deal or (raw.price_evaluation is not None and raw.price_evaluation <= 2):
+            val10 += 3
+        if raw.price_is_financed_only:
+            val10 -= 6
+        elif raw.source == "autoscout24" and raw.seller_type != "particular" and raw.price_cash is None:
+            val10 -= 4
+        elif has_no_financing_obligation(raw.description):
+            val10 += 2
+        if prov_norm == "baleares":
+            val10 = max(0, val10 - 4)
+        val10 = max(0, min(25, val10))
+
+        score_10k = max(0, min(100, val10 + km_score + profile_score + eq_score + rel_score + loc_score))
+        if is_ev:
+            score_10k = max(0, score_10k - 12)
+
+        fin_over_10k = raw.price_is_financed_only and int(round(effective_price * 1.12)) > settings.budget10_max_price_eur
+        over_price_10k = effective_price > settings.budget10_max_price_eur or fin_over_10k
+        is_exception_10k = over_price_10k or over_km
+        reasons_10k: list[str] = []
+        if effective_price > settings.budget10_max_price_eur:
+            reasons_10k.append(f"+{effective_price - settings.budget10_max_price_eur:,} € sobre 10.000 €".replace(",", "."))
+        elif fin_over_10k:
+            reasons_10k.append("Contado estimado > 10.000 €")
+        if over_km and raw.km is not None:
+            reasons_10k.append(f"+{raw.km - settings.max_km:,} km sobre 100.000 km".replace(",", "."))
+        exception_reason_10k = " · ".join(reasons_10k)
+        exception_worthy_10k = (
+            is_exception_10k
+            and score_10k >= settings.budget10_exception_min_score
+            and not has_critical_reliability_warning
+            and not raw.price_is_financed_only
+        )
+
     return ScoredListing(
         raw=raw,
         score=total_score,
@@ -435,4 +519,8 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         is_exception=is_exception,
         exception_reason=exception_reason,
         exception_worthy=exception_worthy,
+        score_10k=score_10k,
+        is_exception_10k=is_exception_10k,
+        exception_reason_10k=exception_reason_10k,
+        exception_worthy_10k=exception_worthy_10k,
     )

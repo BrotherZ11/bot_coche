@@ -167,6 +167,27 @@ def fetch_wallapop(settings: Settings, max_pages_per_query: int = 3) -> list[Raw
             "min_sale_price": 6500,
             "pages": 1,
         },
+        {
+            "name": "espana_10k",
+            "latitude": 40.4168,
+            "longitude": -3.7038,
+            "order_by": "newest",
+            "min_sale_price": 4500,
+            "max_sale_price": settings.budget10_exception_max_price_eur,
+            "max_km": 115000,
+            "pages": 3,
+        },
+        {
+            "name": "andalucia_10k",
+            "latitude": 36.7462,
+            "longitude": -5.1612,
+            "distance": 220000,
+            "order_by": "newest",
+            "min_sale_price": 4500,
+            "max_sale_price": settings.budget10_exception_max_price_eur,
+            "max_km": 115000,
+            "pages": 2,
+        },
     ]
 
     results: dict[str, RawListing] = {}
@@ -178,8 +199,8 @@ def fetch_wallapop(settings: Settings, max_pages_per_query: int = 3) -> list[Raw
                 "latitude": q["latitude"],
                 "longitude": q["longitude"],
                 "min_sale_price": q.get("min_sale_price", 4500),
-                "max_sale_price": settings.exception_max_price_eur,
-                "max_km": settings.exception_max_km,
+                "max_sale_price": q.get("max_sale_price", settings.exception_max_price_eur),
+                "max_km": q.get("max_km", settings.exception_max_km),
                 "min_year": settings.min_year,
                 "gearbox": "automatic",
                 "order_by": q.get("order_by", "newest"),

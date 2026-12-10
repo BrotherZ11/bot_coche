@@ -155,6 +155,10 @@ class Database:
                     is_exception INTEGER NOT NULL DEFAULT 0,
                     exception_reason TEXT DEFAULT '',
                     exception_worthy INTEGER NOT NULL DEFAULT 0,
+                    score_10k INTEGER,
+                    is_exception_10k INTEGER NOT NULL DEFAULT 0,
+                    exception_reason_10k TEXT DEFAULT '',
+                    exception_worthy_10k INTEGER NOT NULL DEFAULT 0,
                     first_seen_at TEXT NOT NULL,
                     last_seen_at TEXT NOT NULL,
                     notified_at TEXT,
@@ -194,6 +198,17 @@ class Database:
                 );
                 """
             )
+            for col_def in (
+                "ALTER TABLE listings ADD COLUMN score_10k INTEGER",
+                "ALTER TABLE listings ADD COLUMN is_exception_10k INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE listings ADD COLUMN exception_reason_10k TEXT DEFAULT ''",
+                "ALTER TABLE listings ADD COLUMN exception_worthy_10k INTEGER NOT NULL DEFAULT 0",
+            ):
+                try:
+                    conn.execute(col_def)
+                except sqlite3.OperationalError:
+                    pass
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_listings_score10k ON listings(score_10k DESC)")
 
     def count_listings(self) -> int:
         with self.connect() as conn:
@@ -270,8 +285,9 @@ class Database:
                         is_super_deal, price_evaluation,
                         score, score_breakdown_json, pros_json, warnings_json,
                         is_exception, exception_reason, exception_worthy,
+                        score_10k, is_exception_10k, exception_reason_10k, exception_worthy_10k,
                         first_seen_at, last_seen_at, raw_json
-                    ) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         raw.source,
@@ -315,6 +331,10 @@ class Database:
                         1 if scored.is_exception else 0,
                         scored.exception_reason,
                         1 if scored.exception_worthy else 0,
+                        scored.score_10k,
+                        1 if scored.is_exception_10k else 0,
+                        scored.exception_reason_10k,
+                        1 if scored.exception_worthy_10k else 0,
                         now,
                         now,
                         json.dumps(raw.raw_data, ensure_ascii=False)[:4000],
@@ -359,6 +379,10 @@ class Database:
                 best_is_exc = existing["is_exception"]
                 best_exc_reason = existing["exception_reason"]
                 best_exc_worthy = existing["exception_worthy"]
+                best_score_10k = existing["score_10k"]
+                best_is_exc_10k = existing["is_exception_10k"]
+                best_exc_reason_10k = existing["exception_reason_10k"]
+                best_exc_worthy_10k = existing["exception_worthy_10k"]
             else:
                 best_price = price if price is not None else old_price
                 best_cash = incoming_cash if incoming_cash is not None else (None if incoming_fin_only else old_cash)
@@ -371,6 +395,10 @@ class Database:
                 best_is_exc = 1 if scored.is_exception else 0
                 best_exc_reason = scored.exception_reason
                 best_exc_worthy = 1 if scored.exception_worthy else 0
+                best_score_10k = scored.score_10k
+                best_is_exc_10k = 1 if scored.is_exception_10k else 0
+                best_exc_reason_10k = scored.exception_reason_10k
+                best_exc_worthy_10k = 1 if scored.exception_worthy_10k else 0
 
             initial_price = existing["initial_price"] or best_price or old_price
             price_drop_delta = 0
@@ -443,6 +471,10 @@ class Database:
                     is_exception = ?,
                     exception_reason = ?,
                     exception_worthy = ?,
+                    score_10k = ?,
+                    is_exception_10k = ?,
+                    exception_reason_10k = ?,
+                    exception_worthy_10k = ?,
                     last_seen_at = ?
                 WHERE id = ?
                 """,
@@ -480,6 +512,10 @@ class Database:
                     best_is_exc,
                     best_exc_reason,
                     best_exc_worthy,
+                    best_score_10k,
+                    best_is_exc_10k,
+                    best_exc_reason_10k,
+                    best_exc_worthy_10k,
                     now,
                     listing_id,
                 ),
@@ -560,23 +596,32 @@ class Database:
         q: str = "",
         min_score: int = 0,
         limit: int = 100,
+        budget: str = "15k",
     ) -> list[dict[str, Any]]:
         clauses = []
         params: list[Any] = []
+        is_10k = budget == "10k"
 
         if tab == "discarded":
             clauses.append("user_status = 'discarded'")
         else:
             clauses.append("user_status != 'discarded'")
 
+        if is_10k:
+            clauses.append("score_10k IS NOT NULL")
+
+        exc_col = "is_exception_10k" if is_10k else "is_exception"
+        worthy_col = "exception_worthy_10k" if is_10k else "exception_worthy"
+        score_col = "score_10k" if is_10k else "score"
+
         if tab == "all":
             pass
         elif tab == "ranking":
-            clauses.append("(is_exception = 0 OR exception_worthy = 1)")
+            clauses.append(f"({exc_col} = 0 OR {worthy_col} = 1)")
         elif tab == "budget":
-            clauses.append("is_exception = 0")
+            clauses.append(f"{exc_col} = 0")
         elif tab == "exceptions":
-            clauses.append("is_exception = 1")
+            clauses.append(f"{exc_col} = 1")
         elif tab == "favorites":
             clauses.append("user_status = 'favorite'")
         elif tab == "drops":
@@ -598,7 +643,7 @@ class Database:
             clauses.append("price_is_financed_only = 0")
 
         if min_score > 0:
-            clauses.append("score >= ?")
+            clauses.append(f"{score_col} >= ?")
             params.append(min_score)
 
         if q.strip():
@@ -607,7 +652,11 @@ class Database:
             params.extend([like, like, like, like, like, like])
 
         where_sql = " AND ".join(clauses) if clauses else "1=1"
-        order_sql = "price_drop_eur DESC, score DESC" if tab == "drops" else "score DESC, effective_price ASC"
+        order_sql = (
+            f"price_drop_eur DESC, {score_col} DESC"
+            if tab == "drops"
+            else f"{score_col} DESC, effective_price ASC"
+        )
 
         with self.connect() as conn:
             rows = conn.execute(
@@ -947,7 +996,11 @@ class Database:
                         warnings_json = ?,
                         is_exception = ?,
                         exception_reason = ?,
-                        exception_worthy = ?
+                        exception_worthy = ?,
+                        score_10k = ?,
+                        is_exception_10k = ?,
+                        exception_reason_10k = ?,
+                        exception_worthy_10k = ?
                     WHERE id = ?
                     """,
                     (
@@ -960,6 +1013,10 @@ class Database:
                         1 if scored.is_exception else 0,
                         scored.exception_reason,
                         1 if scored.exception_worthy else 0,
+                        scored.score_10k,
+                        1 if scored.is_exception_10k else 0,
+                        scored.exception_reason_10k,
+                        1 if scored.exception_worthy_10k else 0,
                         rid,
                     ),
                 )
@@ -976,6 +1033,8 @@ class Database:
                     SUM(CASE WHEN user_status != 'discarded' AND (is_exception = 0 OR exception_worthy = 1) THEN 1 ELSE 0 END) AS ranking_count,
                     SUM(CASE WHEN user_status != 'discarded' AND is_exception = 0 THEN 1 ELSE 0 END) AS budget_count,
                     SUM(CASE WHEN user_status != 'discarded' AND is_exception = 1 AND exception_worthy = 1 THEN 1 ELSE 0 END) AS exception_worthy_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND score_10k IS NOT NULL AND (is_exception_10k = 0 OR exception_worthy_10k = 1) THEN 1 ELSE 0 END) AS ranking_10k_count,
+                    SUM(CASE WHEN user_status != 'discarded' AND score_10k IS NOT NULL AND is_exception_10k = 0 THEN 1 ELSE 0 END) AS budget_10k_count,
                     SUM(CASE WHEN user_status = 'favorite' THEN 1 ELSE 0 END) AS favorites_count,
                     SUM(CASE WHEN user_status != 'discarded' AND price_drop_eur > 0 THEN 1 ELSE 0 END) AS drops_count,
                     SUM(CASE WHEN user_status != 'discarded' AND (has_camera = 1 OR has_screen = 1) THEN 1 ELSE 0 END) AS equipped_count,
@@ -1001,4 +1060,6 @@ class Database:
         d["is_super_deal"] = bool(d["is_super_deal"])
         d["is_exception"] = bool(d["is_exception"])
         d["exception_worthy"] = bool(d["exception_worthy"])
+        d["is_exception_10k"] = bool(d.get("is_exception_10k"))
+        d["exception_worthy_10k"] = bool(d.get("exception_worthy_10k"))
         return d

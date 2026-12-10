@@ -146,6 +146,7 @@ def _parse_coches_com_item(item: dict, links_map: dict[str, str]) -> RawListing 
 
 def fetch_coches_com(settings: Settings, max_pages: int = 5) -> list[RawListing]:
     results: dict[str, RawListing] = {}
+    b10 = settings.budget10_exception_max_price_eur
     urls = [
         f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}&page={p}"
         for p in range(1, max_pages + 1)
@@ -156,6 +157,13 @@ def fetch_coches_com(settings: Settings, max_pages: int = 5) -> list[RawListing]
         f"{BASE_URL}/coches-segunda-mano/automaticos-en-cordoba.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}",
         f"{BASE_URL}/coches-segunda-mano/automaticos-en-granada.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}",
         f"{BASE_URL}/km0/coches-automaticos.htm?precio_hasta={settings.exception_max_price_eur}",
+    ] + [
+        # Seccion Presupuesto <= 10.000 EUR (España + Málaga/Sevilla)
+        f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm?precio_hasta={b10}&km_hasta=115000&page={p}"
+        for p in range(1, 4)
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/automaticos-en-malaga.htm?precio_hasta={b10}&km_hasta=115000",
+        f"{BASE_URL}/coches-segunda-mano/automaticos-en-sevilla.htm?precio_hasta={b10}&km_hasta=115000",
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls:

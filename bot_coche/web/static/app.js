@@ -12,12 +12,49 @@ const ANDALUSIA = new Set([
 let rawPayload = null;
 let allItems = [];
 let filteredItems = [];
+let activeBudget = "15k";
 let currentTab = "ranking";
 let viewMode = "cards";
 let chartsVisible = true;
 let compareIds = new Set();
 let scanPoll = null;
 let userPrefs = loadLocalPrefs();
+
+const isInBudget = it => (activeBudget === "10k" ? it.score_10k != null : true);
+const budgetPool = () => allItems.filter(isInBudget);
+const itemScore = it => (activeBudget === "10k" && it.score_10k != null ? it.score_10k : (it.score || 0));
+const itemIsExc = it => (activeBudget === "10k" ? !!it.is_exception_10k : !!it.is_exception);
+const itemExcWorthy = it => (activeBudget === "10k" ? !!it.exception_worthy_10k : !!it.exception_worthy);
+const itemExcReason = it => (activeBudget === "10k" ? (it.exception_reason_10k || "") : (it.exception_reason || ""));
+const sliderMaxPrice = () => (activeBudget === "10k" ? 11500 : 17000);
+
+function setBudgetMode(mode) {
+  activeBudget = mode === "10k" ? "10k" : "15k";
+  document.getElementById("btn-budget-15k")?.classList.toggle("active", activeBudget === "15k");
+  document.getElementById("btn-budget-10k")?.classList.toggle("active", activeBudget === "10k");
+  document.getElementById("budget10-guide")?.classList.toggle("hidden", activeBudget !== "10k");
+
+  const sub = document.getElementById("header-sub");
+  if (sub) {
+    sub.textContent = activeBudget === "10k"
+      ? "Automáticos · 5 plazas · Contado <10.000 € · <100.000 km · Cámara/Pantalla · Setenil / Ronda / Ronda–Málaga"
+      : "Automáticos · 5 plazas · Contado <15.000 € · <100.000 km · Cámara/Pantalla · Setenil / Ronda / Ronda–Málaga";
+  }
+  const hint = document.getElementById("scatter-hint");
+  if (hint) {
+    hint.textContent = activeBudget === "10k"
+      ? "Zona verde = objetivo (≤10.000 € y ≤100.000 km) · Haz clic en un punto para ver el coche"
+      : "Zona verde = objetivo (≤15.000 € y ≤100.000 km) · Haz clic en un punto para ver el coche";
+  }
+  const rp = document.getElementById("r-price");
+  if (rp) {
+    const mx = sliderMaxPrice();
+    rp.max = String(mx);
+    rp.value = String(mx);
+  }
+  populateDynamicSelects();
+  applyFiltersAndRender();
+}
 
 const fmtEur = v => (v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " €");
 const fmtKm = v => (v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " km");
@@ -142,10 +179,11 @@ function populateDynamicSelects() {
     sel.innerHTML = `<option value="">${labelAll}</option>` + sorted.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
     if (sorted.includes(prev)) sel.value = prev;
   };
-  fillSelect("f-make", "Todas las marcas", allItems.map(i => i.make));
-  fillSelect("f-fuel", "Todos los combustibles", allItems.map(i => i.fuel));
-  fillSelect("f-province", "Todas las provincias", allItems.map(i => i.province));
-  fillSelect("f-source", "Todas las plataformas", allItems.map(i => i.source));
+  const pool = budgetPool();
+  fillSelect("f-make", "Todas las marcas", pool.map(i => i.make));
+  fillSelect("f-fuel", "Todos los combustibles", pool.map(i => i.fuel));
+  fillSelect("f-province", "Todas las provincias", pool.map(i => i.province));
+  fillSelect("f-source", "Todas las plataformas", pool.map(i => i.source));
 }
 
 function renderHeaderAndSources() {
@@ -190,17 +228,23 @@ function toggleSourceFilter(src) {
 }
 
 function updateTabCounts() {
-  const active = allItems.filter(i => effectiveStatus(i) !== "discarded");
-  document.getElementById("cnt-ranking").textContent = active.filter(i => !i.is_exception || i.exception_worthy).length;
+  const activeAll = allItems.filter(i => effectiveStatus(i) !== "discarded");
+  const b15El = document.getElementById("cnt-b15");
+  const b10El = document.getElementById("cnt-b10");
+  if (b15El) b15El.textContent = activeAll.filter(i => !i.is_exception || i.exception_worthy).length;
+  if (b10El) b10El.textContent = activeAll.filter(i => i.score_10k != null && (!i.is_exception_10k || i.exception_worthy_10k)).length;
+
+  const active = budgetPool().filter(i => effectiveStatus(i) !== "discarded");
+  document.getElementById("cnt-ranking").textContent = active.filter(i => !itemIsExc(i) || itemExcWorthy(i)).length;
   document.getElementById("cnt-all").textContent = active.length;
   document.getElementById("cnt-new24").textContent = active.filter(i => i._new24).length;
-  document.getElementById("cnt-budget").textContent = active.filter(i => !i.is_exception).length;
-  document.getElementById("cnt-exceptions").textContent = active.filter(i => i.is_exception).length;
+  document.getElementById("cnt-budget").textContent = active.filter(i => !itemIsExc(i)).length;
+  document.getElementById("cnt-exceptions").textContent = active.filter(i => itemIsExc(i)).length;
   document.getElementById("cnt-andalucia").textContent = active.filter(i => i._andalucia).length;
   document.getElementById("cnt-drops").textContent = active.filter(i => (i.price_drop_eur || 0) > 0).length;
-  document.getElementById("cnt-favorites").textContent = allItems.filter(i => effectiveStatus(i) === "favorite").length;
+  document.getElementById("cnt-favorites").textContent = budgetPool().filter(i => effectiveStatus(i) === "favorite").length;
   document.getElementById("cnt-compare").textContent = compareIds.size;
-  document.getElementById("cnt-discarded").textContent = allItems.filter(i => effectiveStatus(i) === "discarded").length;
+  document.getElementById("cnt-discarded").textContent = budgetPool().filter(i => effectiveStatus(i) === "discarded").length;
 }
 
 function getSliderValues() {
@@ -214,7 +258,8 @@ function getSliderValues() {
 
 function syncSliderLabels() {
   const v = getSliderValues();
-  document.getElementById("lbl-price").textContent = v.maxPrice >= 17000 ? "Sin tope (17.000 €)" : fmtEur(v.maxPrice);
+  const mxP = sliderMaxPrice();
+  document.getElementById("lbl-price").textContent = v.maxPrice >= mxP ? `Sin tope (${fmtEur(mxP)})` : fmtEur(v.maxPrice);
   document.getElementById("lbl-km").textContent = v.maxKm >= 130000 ? "Sin tope (130.000 km)" : fmtKm(v.maxKm);
   document.getElementById("lbl-year").textContent = String(v.minYear);
   document.getElementById("lbl-score").textContent = `${v.minScore} pts`;
@@ -242,26 +287,29 @@ function applyFiltersAndRender() {
 
   filteredItems = allItems.filter(item => {
     const st = effectiveStatus(item);
-    if (currentTab === "discarded") {
-      if (st !== "discarded") return false;
-    } else if (currentTab === "compare") {
+    if (currentTab === "compare") {
       if (!compareIds.has(item.id)) return false;
     } else {
-      if (st === "discarded") return false;
+      if (!isInBudget(item)) return false;
+      if (currentTab === "discarded") {
+        if (st !== "discarded") return false;
+      } else {
+        if (st === "discarded") return false;
+      }
     }
 
-    if (currentTab === "ranking" && item.is_exception && !item.exception_worthy) return false;
+    if (currentTab === "ranking" && itemIsExc(item) && !itemExcWorthy(item)) return false;
     if (currentTab === "new24" && !item._new24) return false;
-    if (currentTab === "budget" && item.is_exception) return false;
-    if (currentTab === "exceptions" && !item.is_exception) return false;
+    if (currentTab === "budget" && itemIsExc(item)) return false;
+    if (currentTab === "exceptions" && !itemIsExc(item)) return false;
     if (currentTab === "andalucia" && !item._andalucia) return false;
     if (currentTab === "drops" && !(item.price_drop_eur > 0)) return false;
     if (currentTab === "favorites" && st !== "favorite") return false;
 
-    if (sl.maxPrice < 17000 && (item.effective_price || 999999) > sl.maxPrice) return false;
+    if (sl.maxPrice < sliderMaxPrice() && (item.effective_price || 999999) > sl.maxPrice) return false;
     if (sl.maxKm < 130000 && item.km != null && item.km > sl.maxKm) return false;
     if (sl.minYear > 2014 && item.year != null && item.year < sl.minYear) return false;
-    if (sl.minScore > 0 && (item.score || 0) < sl.minScore) return false;
+    if (sl.minScore > 0 && itemScore(item) < sl.minScore) return false;
 
     if (make && item.make !== make) return false;
     if (fuel && item.fuel !== fuel) return false;
@@ -289,10 +337,10 @@ function applyFiltersAndRender() {
     if (sortMode === "price_desc") return (b.effective_price || 0) - (a.effective_price || 0);
     if (sortMode === "km_asc") return (a.km ?? 999999) - (b.km ?? 999999);
     if (sortMode === "year_desc") return (b.year || 0) - (a.year || 0);
-    if (sortMode === "andalucia") return ((b.score_breakdown?.ubicacion || 0) - (a.score_breakdown?.ubicacion || 0)) || (b.score - a.score);
-    if (sortMode === "drop_desc") return (b.price_drop_eur || 0) - (a.price_drop_eur || 0) || (b.score - a.score);
+    if (sortMode === "andalucia") return ((b.score_breakdown?.ubicacion || 0) - (a.score_breakdown?.ubicacion || 0)) || (itemScore(b) - itemScore(a));
+    if (sortMode === "drop_desc") return (b.price_drop_eur || 0) - (a.price_drop_eur || 0) || (itemScore(b) - itemScore(a));
     if (sortMode === "newest") return String(b.first_seen_at || "").localeCompare(String(a.first_seen_at || ""));
-    return (b.score - a.score) || ((a.effective_price || 999999) - (b.effective_price || 999999));
+    return (itemScore(b) - itemScore(a)) || ((a.effective_price || 999999) - (b.effective_price || 999999));
   });
 
   renderKpis();
@@ -302,7 +350,8 @@ function applyFiltersAndRender() {
 
 function renderKpis() {
   const n = filteredItems.length;
-  document.getElementById("kpi-shown").textContent = `${n} / ${allItems.length}`;
+  const poolLen = budgetPool().length;
+  document.getElementById("kpi-shown").textContent = `${n} / ${poolLen}`;
   if (!n) {
     document.getElementById("kpi-best").textContent = "-";
     document.getElementById("kpi-avg-price").textContent = "-";
@@ -311,7 +360,7 @@ function renderKpis() {
     document.getElementById("kpi-eq").textContent = "0";
     return;
   }
-  const best = Math.max(...filteredItems.map(i => i.score || 0));
+  const best = Math.max(...filteredItems.map(i => itemScore(i)));
   const prices = filteredItems.map(i => i.effective_price).filter(Boolean);
   const kms = filteredItems.map(i => i.km).filter(v => v != null);
   const avgP = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null;
@@ -353,15 +402,17 @@ function renderScatterChart() {
     return;
   }
   const W = 640, H = 220, padL = 52, padR = 14, padT = 14, padB = 28;
-  const maxP = 17500, minP = 4000, maxK = 135000;
+  const maxP = activeBudget === "10k" ? 12000 : 17500, minP = 4000, maxK = 135000;
+  const targetP = activeBudget === "10k" ? 10000 : 15000;
   const xOf = km => padL + (Math.min(maxK, Math.max(0, km)) / maxK) * (W - padL - padR);
   const yOf = p => padT + (1 - (Math.min(maxP, Math.max(minP, p)) - minP) / (maxP - minP)) * (H - padT - padB);
 
-  const zx = xOf(0), zy = yOf(15000), zw = xOf(100000) - zx, zh = yOf(minP) - zy;
+  const zx = xOf(0), zy = yOf(targetP), zw = xOf(100000) - zx, zh = yOf(minP) - zy;
   const circles = pts.slice(0, 220).map(it => {
     const cx = xOf(it.km).toFixed(1), cy = yOf(it.effective_price).toFixed(1);
-    const fill = it.is_exception ? "#f59e0b" : (it.score >= 74 ? "#22c55e" : "#38bdf8");
-    const r = it.score >= 74 ? 5.2 : 4.1;
+    const sc = itemScore(it);
+    const fill = itemIsExc(it) ? "#f59e0b" : (sc >= 74 ? "#22c55e" : "#38bdf8");
+    const r = sc >= 74 ? 5.2 : 4.1;
     return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" fill-opacity="0.86" stroke="#080d1a" stroke-width="1" style="cursor:pointer" data-id="${it.id}"/>`;
   }).join("");
 
@@ -369,10 +420,10 @@ function renderScatterChart() {
     <div id="scatter-tip" class="scatter-tooltip"></div>
     <svg class="scatter-svg" viewBox="0 0 ${W} ${H}">
       <rect x="${zx}" y="${zy}" width="${zw}" height="${zh}" fill="rgba(34,197,94,0.09)" stroke="rgba(34,197,94,0.35)" stroke-dasharray="4 3"/>
-      <line x1="${padL}" y1="${yOf(15000)}" x2="${W - padR}" y2="${yOf(15000)}" stroke="#334155" stroke-dasharray="3 3"/>
+      <line x1="${padL}" y1="${yOf(targetP)}" x2="${W - padR}" y2="${yOf(targetP)}" stroke="#334155" stroke-dasharray="3 3"/>
       <line x1="${xOf(100000)}" y1="${padT}" x2="${xOf(100000)}" y2="${H - padB}" stroke="#334155" stroke-dasharray="3 3"/>
-      <text x="6" y="${yOf(15000) + 4}" fill="#94a3b8" font-size="10">15.000€</text>
-      <text x="6" y="${yOf(10000) + 4}" fill="#94a3b8" font-size="10">10.000€</text>
+      <text x="6" y="${yOf(targetP) + 4}" fill="#94a3b8" font-size="10">${activeBudget === "10k" ? "10.000€" : "15.000€"}</text>
+      <text x="6" y="${yOf(activeBudget === "10k" ? 7500 : 10000) + 4}" fill="#94a3b8" font-size="10">${activeBudget === "10k" ? "7.500€" : "10.000€"}</text>
       <text x="${xOf(50000) - 16}" y="${H - 8}" fill="#94a3b8" font-size="10">50k km</text>
       <text x="${xOf(100000) - 18}" y="${H - 8}" fill="#94a3b8" font-size="10">100k km</text>
       ${circles}
@@ -385,7 +436,7 @@ function renderScatterChart() {
     const it = allItems.find(x => x.id === id);
     if (!it) return;
     c.addEventListener("mouseenter", e => {
-      tip.innerHTML = `<strong>${esc(it.title)}</strong><br/>🏆 ${it.score}/100 · ${fmtEur(it.effective_price)} · ${fmtKm(it.km)}<br/>📍 ${esc(it.province || "España")}`;
+      tip.innerHTML = `<strong>${esc(it.title)}</strong><br/>🏆 ${itemScore(it)}/100 · ${fmtEur(it.effective_price)} · ${fmtKm(it.km)}<br/>📍 ${esc(it.province || "España")}`;
       tip.style.display = "block";
       const rect = wrap.getBoundingClientRect();
       tip.style.left = Math.min(rect.width - 210, Math.max(8, e.clientX - rect.left + 10)) + "px";
@@ -420,7 +471,10 @@ function renderCardsView(root) {
     const isFav = st === "favorite";
     const isDisc = st === "discarded";
     const isCmp = compareIds.has(c.id);
-    const scoreCls = c.score >= 76 ? "score-hi" : (c.score >= 60 ? "score-mid" : "score-lo");
+    const sc = itemScore(c);
+    const isExc = itemIsExc(c);
+    const excReason = itemExcReason(c);
+    const scoreCls = sc >= 76 ? "score-hi" : (sc >= 60 ? "score-mid" : "score-lo");
     const imgHtml = c.image_url ? `<img src="${esc(c.image_url)}" alt="${esc(c.title)}" loading="lazy"/>` : `<div class="no-img">🚗</div>`;
     const eqText = (c.equipment_tags && c.equipment_tags.length)
       ? c.equipment_tags.join(" · ")
@@ -431,7 +485,7 @@ function renderCardsView(root) {
       : (c.price_financed && c.price_cash ? `<div class="price-sub">💵 Contado (financiado: ${fmtEur(c.price_financed)})</div>` : `<div class="price-sub">💵 Al contado</div>`);
     const setenilSub = c._setenilEst ? `<div class="price-sub" style="color:#fde68a;">≈ ${fmtEur(c._setenilEst)} puesto en Setenil</div>` : "";
     const newBadge = c._new24 ? `<span class="badge badge-green">🆕 Nuevo 24h</span>` : "";
-    const excBadge = c.is_exception ? `<span class="badge badge-amber">⭐ Excepción (${esc(c.exception_reason)})</span>` : "";
+    const excBadge = isExc ? `<span class="badge badge-amber">⭐ Excepción (${esc(excReason)})</span>` : "";
     const dropBadge = c.price_drop_eur > 0 ? `<span class="badge badge-green">📉 Baja -${fmtEur(c.price_drop_eur)}</span>` : "";
     const dgtBadge = c.dgt_label ? `<span class="badge">🏷 Etiqueta ${esc(c.dgt_label)}</span>` : "";
     const alts = (c.alt_urls || []).map(a => `<a class="badge" href="${esc(a.url)}" target="_blank" rel="noopener">También en ${esc(a.source)}</a>`).join("");
@@ -455,11 +509,11 @@ function renderCardsView(root) {
     const warnsHtml = (c.warnings && c.warnings.length) ? `<div class="warns">⚠️ ${c.warnings.map(esc).join(" · ")}</div>` : "";
 
     return `
-      <article class="card ${c.is_exception ? 'is-exception' : ''}">
+      <article class="card ${isExc ? 'is-exception' : ''}">
         <div class="thumb" onclick="openModal(${c.id})">
           ${imgHtml}
           <span class="rank-badge ${idx < 3 ? 'rank-gold' : ''}">#${idx + 1}</span>
-          <span class="score-badge ${scoreCls}">${c.score} pts</span>
+          <span class="score-badge ${scoreCls}">${sc} pts</span>
         </div>
         <div>
           <div class="card-head">
@@ -512,11 +566,13 @@ function renderTableView(root) {
             const st = effectiveStatus(c);
             const isFav = st === "favorite";
             const isCmp = compareIds.has(c.id);
+            const sc = itemScore(c);
+            const isExc = itemIsExc(c);
             return `
               <tr>
                 <td><strong>#${idx + 1}</strong></td>
-                <td><span class="pill ${c.score >= 76 ? 'ok' : ''}">${c.score}</span></td>
-                <td><a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#f8fafc;font-weight:600;text-decoration:none;">${esc(c.title)}</a>${c.is_exception ? ' <span class="badge badge-amber">⭐</span>' : ''}</td>
+                <td><span class="pill ${sc >= 76 ? 'ok' : ''}">${sc}</span></td>
+                <td><a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#f8fafc;font-weight:600;text-decoration:none;">${esc(c.title)}</a>${isExc ? ' <span class="badge badge-amber">⭐</span>' : ''}</td>
                 <td><strong>${fmtEur(c.effective_price)}</strong>${c.price_is_financed_only ? '<br/><span class="muted-sm">⚠️ financiado</span>' : ''}</td>
                 <td>${fmtKm(c.km)}</td>
                 <td>${c.year || "N/D"}</td>
@@ -547,7 +603,7 @@ function renderCompareView(root) {
   const cols = filteredItems.slice(0, 4);
   const rows = [
     ["Vehículo", c => `<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#38bdf8;font-weight:700;">${esc(c.title)}</a>`],
-    ["Puntuación", c => `<strong>🏆 ${c.score}/100</strong>`],
+    ["Puntuación", c => `<strong>🏆 ${itemScore(c)}/100</strong>`],
     ["Precio Contado", c => `<strong>${fmtEur(c.effective_price)}</strong>` + (c.price_financed ? ` (financiado: ${fmtEur(c.price_financed)})` : "") + (c._setenilEst ? `<br/><span class="muted-sm">≈ ${fmtEur(c._setenilEst)} puesto en Setenil</span>` : "")],
     ["Kilómetros", c => fmtKm(c.km)],
     ["Año", c => c.year || "N/D"],
@@ -616,7 +672,7 @@ function openModal(id) {
   document.getElementById("modal-body").innerHTML = `
     <h2 style="margin:0 36px 8px 0;">${esc(c.title)}</h2>
     <div class="badges">
-      <span class="badge badge-green">🏆 ${c.score}/100</span>
+      <span class="badge badge-green">🏆 ${itemScore(c)}/100${c.score_10k != null ? ` · ≤10k: ${c.score_10k}/100` : ""}</span>
       <span class="badge">💶 ${fmtEur(c.effective_price)}</span>
       <span class="badge">🛣 ${fmtKm(c.km)}</span>
       <span class="badge">📅 ${c.year || "N/D"}</span>
@@ -726,8 +782,14 @@ function collectManualOverrides() {
   const ov = {};
   const val = id => (document.getElementById(id)?.value || "").trim();
   if (val("w-title")) ov.title = val("w-title");
-  if (val("w-price")) ov.price_cash = Number(val("w-price"));
-  if (val("w-km")) ov.km = Number(val("w-km"));
+  if (val("w-price")) {
+    const pNum = Number(val("w-price").replace(/[^\d]/g, ""));
+    if (pNum > 0) ov.price_cash = pNum;
+  }
+  if (val("w-km")) {
+    const kmNum = Number(val("w-km").replace(/[^\d]/g, ""));
+    if (!Number.isNaN(kmNum)) ov.km = kmNum;
+  }
   if (val("w-year")) ov.year = Number(val("w-year"));
   if (val("w-prov")) ov.province = val("w-prov");
   if (val("w-fuel")) ov.fuel = val("w-fuel");
@@ -883,7 +945,7 @@ function setViewMode(mode) {
 
 function resetFilters() {
   document.getElementById("f-q").value = "";
-  document.getElementById("r-price").value = 17000;
+  document.getElementById("r-price").value = sliderMaxPrice();
   document.getElementById("r-km").value = 130000;
   document.getElementById("r-year").value = 2014;
   document.getElementById("r-score").value = 0;

@@ -159,3 +159,77 @@ def test_dashboard_routes(tmp_path, monkeypatch):
         r_sched = c_sched.get("/api/status")
         assert r_sched.status_code == 200
         assert r_sched.json()["next_run_at"] is not None
+
+
+def test_dashboard_dual_budget_10k_and_switcher(tmp_path):
+    cfg = Settings(db_path=tmp_path / "web10.db", docs_dir=tmp_path / "docs")
+    db = Database(cfg.db_path)
+
+    car_15k = score_listing(
+        RawListing(
+            source="autoscout24",
+            external_id="c15-1",
+            url="https://www.autoscout24.es/anuncios/c15",
+            title="Suzuki Swift 1.2 Dualjet GLX Auto",
+            make="Suzuki",
+            model="Swift",
+            year=2021,
+            km=31000,
+            effective_price=13400,
+            price_cash=13400,
+            fuel="Híbrido",
+            power_hp=83,
+            province="Málaga",
+            has_camera=True,
+            has_screen=True,
+        ),
+        cfg,
+    )
+    car_10k = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="c10-1",
+            url="https://www.coches.net/c10",
+            title="Toyota Yaris 1.5 Hybrid Style Auto",
+            make="Toyota",
+            model="Yaris",
+            year=2018,
+            km=65000,
+            effective_price=9400,
+            price_cash=9400,
+            fuel="Híbrido",
+            power_hp=100,
+            province="Málaga",
+            has_camera=True,
+            has_screen=True,
+        ),
+        cfg,
+    )
+    assert car_15k is not None and car_10k is not None
+    db.upsert_listing(car_15k)
+    db.upsert_listing(car_10k)
+
+    app = create_app(cfg, with_scheduler=False)
+    client = TestClient(app)
+
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert 'id="btn-budget-15k"' in r_home.text
+    assert 'id="btn-budget-10k"' in r_home.text
+
+    r_10k = client.get("/api/listings?tab=ranking&budget=10k")
+    assert r_10k.status_code == 200
+    items_10k = r_10k.json()["items"]
+    assert len(items_10k) == 1
+    assert items_10k[0]["external_id"] == "c10-1"
+    assert items_10k[0]["effective_price"] <= cfg.budget10_exception_max_price_eur
+
+    r_15k = client.get("/api/listings?tab=ranking&budget=15k")
+    assert r_15k.status_code == 200
+    assert len(r_15k.json()["items"]) == 2
+
+    export_static_ranking(db, cfg)
+    html_text = (cfg.docs_dir / "index.html").read_text(encoding="utf-8")
+    assert 'id="btn-budget-15k"' in html_text
+    assert 'id="btn-budget-10k"' in html_text
+

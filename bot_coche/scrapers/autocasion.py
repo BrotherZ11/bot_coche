@@ -123,11 +123,15 @@ def _parse_autocasion_page(html: str) -> list[RawListing]:
 
 def fetch_autocasion(settings: Settings, max_pages: int = 5) -> list[RawListing]:
     results: dict[str, RawListing] = {}
+    b10 = settings.budget10_exception_max_price_eur
     urls = [
         f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=desc&sort=updated_at&page={p}"
         for p in range(1, max_pages + 1)
     ] + [
         f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=asc&sort=price&page={p}"
+        for p in range(1, 4)
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={b10}&direction=desc&sort=updated_at&page={p}"
         for p in range(1, 4)
     ]
 

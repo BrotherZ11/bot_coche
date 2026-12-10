@@ -124,6 +124,8 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
                 "settings": {
                     "max_price_eur": active_cfg.max_price_eur,
                     "exception_max_price_eur": active_cfg.exception_max_price_eur,
+                    "budget10_max_price_eur": active_cfg.budget10_max_price_eur,
+                    "budget10_exception_max_price_eur": active_cfg.budget10_exception_max_price_eur,
                     "max_km": active_cfg.max_km,
                     "exception_max_km": active_cfg.exception_max_km,
                     "scan_interval_minutes": active_cfg.scan_interval_minutes,
@@ -143,6 +145,7 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
     async def api_listings(request: Request) -> JSONResponse:
         qp = request.query_params
         tab = qp.get("tab", "ranking")
+        budget = "10k" if qp.get("budget") == "10k" else "15k"
         source = qp.get("source", "")
         andalucia_only = qp.get("andalucia_only", "0") in ("1", "true", "yes")
         camera_only = qp.get("camera_only", "0") in ("1", "true", "yes")
@@ -166,6 +169,7 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
             q=q,
             min_score=min_score,
             limit=limit,
+            budget=budget,
         )
         return JSONResponse({"items": rows, "stats": db.get_stats()})
 

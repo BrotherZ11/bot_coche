@@ -260,3 +260,81 @@ def test_reconcile_and_rescore_purges_4seats_and_fixes_electric_mokka(tmp_path):
     assert rows[0]["external_id"] == "wp-mokka"
     assert rows[0]["fuel"] == "Gasolina"
     assert rows[0]["dgt_label"] == "C"
+
+
+def test_get_listings_budget_10k_filters_and_sorts(tmp_path):
+    s = Settings()
+    db = Database(tmp_path / "budget10.db")
+
+    yaris_10k = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="y10",
+            url="https://example.com/y10",
+            title="Toyota Yaris 1.5 Hybrid Style Automático",
+            make="Toyota",
+            model="Yaris",
+            year=2018,
+            km=68000,
+            price_cash=9200,
+            effective_price=9200,
+            fuel="Híbrido",
+            has_camera=True,
+            has_screen=True,
+            province="Málaga",
+        ),
+        s,
+    )
+    yaris_exc = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="y10exc",
+            url="https://example.com/y10exc",
+            title="Toyota Yaris 1.5 Hybrid Feel! Automático",
+            make="Toyota",
+            model="Yaris",
+            year=2020,
+            km=52000,
+            price_cash=10500,
+            effective_price=10500,
+            fuel="Híbrido",
+            has_camera=True,
+            has_screen=True,
+            province="Málaga",
+        ),
+        s,
+    )
+    corolla_15k = score_listing(
+        RawListing(
+            source="coches_net",
+            external_id="c15",
+            url="https://example.com/c15",
+            title="Toyota Corolla 125H Active Tech Automático",
+            make="Toyota",
+            model="Corolla",
+            year=2021,
+            km=55000,
+            price_cash=13900,
+            effective_price=13900,
+            fuel="Híbrido",
+            has_camera=True,
+            has_screen=True,
+            province="Málaga",
+        ),
+        s,
+    )
+    assert yaris_10k is not None and yaris_exc is not None and corolla_15k is not None
+
+    db.upsert_listing(yaris_10k)
+    db.upsert_listing(yaris_exc)
+    db.upsert_listing(corolla_15k)
+
+    rows_10k = db.get_listings(tab="ranking", budget="10k")
+    assert len(rows_10k) == 2
+    assert all(r["effective_price"] <= s.budget10_exception_max_price_eur for r in rows_10k)
+    assert all(r["score_10k"] is not None for r in rows_10k)
+    assert rows_10k[0]["score_10k"] >= rows_10k[1]["score_10k"]
+
+    rows_15k = db.get_listings(tab="ranking", budget="15k")
+    assert len(rows_15k) == 3
+

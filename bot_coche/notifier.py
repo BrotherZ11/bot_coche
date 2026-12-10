@@ -147,20 +147,24 @@ def format_top10_ranking(
     top10_rows: list[dict],
     highlight_ids: set[int] | None = None,
     dashboard_url: str = "",
+    heading: str = "🏆 <b>RANKING ACTUAL — TOP 10 COCHES</b>",
+    use_10k_score: bool = False,
 ) -> str:
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     hl = highlight_ids or set()
-    lines = ["🏆 <b>RANKING ACTUAL — TOP 10 COCHES</b>", ""]
+    lines = [heading, ""]
     for idx, row in enumerate(top10_rows[:10], 1):
         rid = int(row.get("id") or 0)
         prefix = medals.get(idx, f"#{idx}")
         new_mark = " 🆕" if rid in hl else ""
-        exc_mark = " ⭐" if row.get("is_exception") else ""
+        is_exc = row.get("is_exception_10k") if use_10k_score else row.get("is_exception")
+        sc_val = row.get("score_10k") if (use_10k_score and row.get("score_10k") is not None) else row.get("score")
+        exc_mark = " ⭐" if is_exc else ""
         title = html.escape(str(row.get("title") or "Coche")[:65])
         url = html.escape(str(row.get("url") or ""))
         prov = html.escape(str(row.get("province") or row.get("city") or "España"))
         lines.append(
-            f"{prefix}{new_mark} <b>[{row.get('score')}/100{exc_mark}]</b> <a href=\"{url}\">{title}</a>\n"
+            f"{prefix}{new_mark} <b>[{sc_val}/100{exc_mark}]</b> <a href=\"{url}\">{title}</a>\n"
             f"   💶 {_fmt_eur(row.get('effective_price'))} · {_fmt_km(row.get('km'))} · {row.get('year') or 'N/D'} · 📍 {prov}"
         )
     if dashboard_url:
@@ -337,14 +341,19 @@ def should_notify_listing(row: dict, settings: Settings, is_new: bool, price_dro
         return False
 
     score = int(row.get("score") or 0)
+    score_10k = row.get("score_10k")
     is_exception = bool(row.get("is_exception"))
     exception_worthy = bool(row.get("exception_worthy"))
 
     if is_exception and not exception_worthy:
-        return False
+        if score_10k is not None and not row.get("is_exception_10k") and int(score_10k) >= settings.notify_min_score:
+            pass
+        else:
+            return False
 
     if not is_exception and score < settings.notify_min_score:
-        return False
+        if score_10k is None or int(score_10k) < settings.notify_min_score:
+            return False
 
     if is_new:
         return True

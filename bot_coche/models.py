@@ -57,4 +57,8 @@ class ScoredListing:
     is_exception: bool = False
     exception_reason: str = ""
     exception_worthy: bool = False
+    score_10k: int | None = None
+    is_exception_10k: bool = False
+    exception_reason_10k: str = ""
+    exception_worthy_10k: bool = False
     price_drop_eur: int = 0

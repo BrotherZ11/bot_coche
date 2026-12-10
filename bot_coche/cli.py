@@ -52,13 +52,15 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 def _cmd_ranking(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     db = Database(settings.db_path)
+    budget = getattr(args, "budget", "15k")
     rows = db.get_listings(
         tab=args.tab,
         andalucia_only=args.andalucia,
         limit=args.limit,
+        budget=budget,
     )
     console = Console()
-    table = Table(title=f"Ranking bot_coche ({args.tab}) — Top {len(rows)}")
+    table = Table(title=f"Ranking bot_coche ({args.tab} · {budget}) — Top {len(rows)}")
     table.add_column("#", justify="right")
     table.add_column("Pts", justify="right")
     table.add_column("Coche")
@@ -74,11 +76,13 @@ def _cmd_ranking(args: argparse.Namespace) -> int:
         km = f"{r['km']:,}".replace(",", ".") if r.get("km") is not None else "N/D"
         eq = ", ".join(r.get("equipment_tags") or []) or r.get("equipment_status", "")
         title = r["title"][:42]
-        if r.get("is_exception"):
+        is_exc = r.get("is_exception_10k") if budget == "10k" else r.get("is_exception")
+        sc_val = r.get("score_10k") if (budget == "10k" and r.get("score_10k") is not None) else r["score"]
+        if is_exc:
             title = f"[yellow]⭐ {title}[/yellow]"
         table.add_row(
             str(i),
-            str(r["score"]),
+            str(sc_val),
             title,
             price,
             km,
@@ -254,6 +258,7 @@ def main() -> int:
     p_rank = sub.add_parser("ranking", help="Muestra el ranking actual en consola")
     p_rank.add_argument("--limit", type=int, default=20)
     p_rank.add_argument("--tab", default="ranking", choices=["ranking", "budget", "exceptions", "favorites", "drops"])
+    p_rank.add_argument("--budget", default="15k", choices=["15k", "10k"])
     p_rank.add_argument("--andalucia", action="store_true")
     p_rank.set_defaults(func=_cmd_ranking)
 

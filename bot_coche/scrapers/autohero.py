@@ -118,19 +118,24 @@ def _parse_autohero_html(html: str) -> list[RawListing]:
 
 def fetch_autohero(settings: Settings, max_pages: int = 4) -> list[RawListing]:
     results: dict[str, RawListing] = {}
+    queries = [
+        (settings.exception_max_price_eur, settings.exception_max_km, max_pages),
+        (settings.budget10_exception_max_price_eur, 115000, 2),
+    ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        for page in range(1, max_pages + 1):
-            url = (
-                f"{BASE_URL}/es/search/"
-                f"?transmission=automatic&priceMax={settings.exception_max_price_eur}"
-                f"&mileageMax={settings.exception_max_km}&page={page}"
-            )
-            resp = client.get(url)
-            resp.raise_for_status()
-            items = _parse_autohero_html(resp.text)
-            if not items:
-                break
-            for item in items:
-                results[item.external_id] = item
-            time.sleep(0.4)
+        for max_p, max_k, pages in queries:
+            for page in range(1, pages + 1):
+                url = (
+                    f"{BASE_URL}/es/search/"
+                    f"?transmission=automatic&priceMax={max_p}"
+                    f"&mileageMax={max_k}&page={page}"
+                )
+                resp = client.get(url)
+                resp.raise_for_status()
+                items = _parse_autohero_html(resp.text)
+                if not items:
+                    break
+                for item in items:
+                    results[item.external_id] = item
+                time.sleep(0.4)
     return list(results.values())

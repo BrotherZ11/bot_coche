@@ -39,6 +39,9 @@ class Settings:
 
     max_price_eur: int = 15000
     exception_max_price_eur: int = 16800
+    budget10_max_price_eur: int = 10000
+    budget10_exception_max_price_eur: int = 11200
+    budget10_exception_min_score: int = 76
     max_km: int = 100000
     exception_max_km: int = 130000
     min_year: int = 2014
@@ -74,6 +77,9 @@ class Settings:
         return cls(
             max_price_eur=_env_int("MAX_PRICE_EUR", 15000),
             exception_max_price_eur=_env_int("EXCEPTION_MAX_PRICE_EUR", 16800),
+            budget10_max_price_eur=_env_int("BUDGET10_MAX_PRICE_EUR", 10000),
+            budget10_exception_max_price_eur=_env_int("BUDGET10_EXCEPTION_MAX_PRICE_EUR", 11200),
+            budget10_exception_min_score=_env_int("BUDGET10_EXCEPTION_MIN_SCORE", 76),
             max_km=_env_int("MAX_KM", 100000),
             exception_max_km=_env_int("EXCEPTION_MAX_KM", 130000),
             min_year=_env_int("MIN_YEAR", 2014),
