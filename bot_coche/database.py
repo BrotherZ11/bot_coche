@@ -900,9 +900,39 @@ class Database:
         self,
         exclude_keys: set[tuple[str, str]],
         limit: int = 160,
+        force_top_n: int = 20,
     ) -> list[dict[str, Any]]:
-        """Devuelve anuncios activos no vistos en este ciclo priorizando Top 10k/15k y mas antiguos."""
+        """Devuelve Top 15k/10k activos (siempre verificados) + anuncios no vistos en este ciclo."""
+        out: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
         with self.connect() as conn:
+            if force_top_n > 0:
+                top15 = conn.execute(
+                    """
+                    SELECT id, source, external_id, url, title, user_status, last_seen_at, score, score_10k
+                    FROM listings
+                    WHERE user_status != 'discarded'
+                    ORDER BY COALESCE(score, 0) DESC, last_seen_at ASC
+                    LIMIT ?
+                    """,
+                    (force_top_n,),
+                ).fetchall()
+                top10 = conn.execute(
+                    """
+                    SELECT id, source, external_id, url, title, user_status, last_seen_at, score, score_10k
+                    FROM listings
+                    WHERE user_status != 'discarded' AND score_10k IS NOT NULL
+                    ORDER BY score_10k DESC, COALESCE(score, 0) DESC, last_seen_at ASC
+                    LIMIT ?
+                    """,
+                    (force_top_n,),
+                ).fetchall()
+                for r in [*top15, *top10]:
+                    rid = int(r["id"])
+                    if rid not in seen_ids:
+                        seen_ids.add(rid)
+                        out.append(dict(r))
+
             rows = conn.execute(
                 """
                 SELECT id, source, external_id, url, title, user_status, last_seen_at, score, score_10k
@@ -913,14 +943,15 @@ class Database:
                 """,
                 (max(limit * 3, 400),),
             ).fetchall()
-        out: list[dict[str, Any]] = []
         for r in rows:
-            if (r["source"], r["external_id"]) in exclude_keys:
-                continue
-            out.append(dict(r))
             if len(out) >= limit:
                 break
-        return out
+            rid = int(r["id"])
+            if rid in seen_ids or (r["source"], r["external_id"]) in exclude_keys:
+                continue
+            seen_ids.add(rid)
+            out.append(dict(r))
+        return out[:limit]
 
     def get_unverified_autoscout_rows(self, limit: int = 25) -> list[RawListing]:
         """Devuelve anuncios cacheados de AutoScout24 cuyo precio al contado aun no se ha verificado en ficha."""

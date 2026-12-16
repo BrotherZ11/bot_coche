@@ -526,6 +526,7 @@ def test_motos_buggies_rejected_and_10k_mechanical_rules():
         RawListing(source="autoscout24", external_id="thp-1", url="https://example.com/thp", title="Peugeot 308 1.6 THP Allure Automático", make="Peugeot", model="308", year=2015, km=72000, effective_price=8900, price_cash=8900, fuel="Gasolina"),
         RawListing(source="autoscout24", external_id="dsg-14", url="https://example.com/dsg14", title="Volkswagen Polo 1.2 TSI DSG", make="Volkswagen", model="Polo", year=2014, km=78000, effective_price=8900, price_cash=8900, fuel="Gasolina"),
         RawListing(source="wallapop", external_id="rob-1", url="https://example.com/rob1", title="Mitsubishi Outlander 2016", make="Mitsubishi", model="Outlander", year=2016, km=74000, effective_price=5800, price_cash=5800, description="Coche robado recuperado con embargo"),
+        RawListing(source="wallapop", external_id="omoda-scam", url="https://example.com/omoda", title="Omoda 5 2026", make="Omoda", model="5", year=2026, km=2000, effective_price=8800, price_cash=8800, fuel="Gasolina"),
     ]
     for bad in high_risk_samples:
         assert score_listing(bad, s) is None, f"Debió rechazarse: {bad.title}"

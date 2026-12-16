@@ -111,6 +111,8 @@ def _is_microcar_or_hook(raw: RawListing, effective_price: int) -> bool:
         return True
     if raw.year and raw.year >= 2017 and effective_price < 5500:
         return True
+    if raw.year and raw.year >= 2024 and effective_price < 9500:
+        return True
     # Rechazar anuncios gancho/errata con kilometraje casi cero en coches antiguos/baratos
     if raw.km is not None and raw.km <= 50 and raw.year is not None and raw.year <= 2023 and effective_price < 9000:
         return True
