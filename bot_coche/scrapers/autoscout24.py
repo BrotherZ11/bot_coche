@@ -152,12 +152,19 @@ def fetch_autoscout24(settings: Settings, max_pages: int = 5) -> list[RawListing
         f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=6500&priceto={settings.exception_max_price_eur}&kmto=40000&fregfrom=2022&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page={p}"
         for p in (1, 2)
     ] + [
-        # Seccion Presupuesto <= 10.000 EUR (España + radio 200 km Ronda)
-        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=115000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=age&desc=1&page={p}"
+        # Seccion Presupuesto <= 10.000 EUR (España + radio 200 km Ronda + marcas fiables)
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=age&desc=1&page={p}"
         for p in range(1, 4)
     ] + [
-        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=115000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&zip=29400&zipr=200&sort=age&desc=1&page={p}"
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&zip=29400&zipr=200&sort=age&desc=1&page={p}"
         for p in (1, 2)
+    ] + [
+        f"{BASE_URL}/lst?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&zip=29400&zipr=200&sort=price&desc=0&page=1",
+        f"{BASE_URL}/lst/toyota?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page=1",
+        f"{BASE_URL}/lst/toyota?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page=2",
+    ] + [
+        f"{BASE_URL}/lst/{slug}?gear=A&cy=E&pricefrom=4500&priceto={b10}&kmto=120000&fregfrom={settings.min_year}&seatsfrom=5&damaged_listing=exclude&sort=price&desc=0&page=1"
+        for slug in ("hyundai", "kia", "seat", "skoda", "volkswagen", "honda", "suzuki", "mazda", "dacia", "fiat")
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls_to_fetch:
@@ -172,5 +179,5 @@ def fetch_autoscout24(settings: Settings, max_pages: int = 5) -> list[RawListing
                 parsed = _parse_as24_listing(item)
                 if parsed:
                     results[parsed.external_id] = parsed
-            time.sleep(0.35)
+            time.sleep(0.25)
     return list(results.values())

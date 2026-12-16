@@ -216,6 +216,8 @@ def test_dashboard_dual_budget_10k_and_switcher(tmp_path):
     assert r_home.status_code == 200
     assert 'id="btn-budget-15k"' in r_home.text
     assert 'id="btn-budget-10k"' in r_home.text
+    assert 'id="reliability-banner"' in r_home.text
+    assert 'id="f-highrel"' in r_home.text
 
     r_10k = client.get("/api/listings?tab=ranking&budget=10k")
     assert r_10k.status_code == 200
@@ -232,4 +234,38 @@ def test_dashboard_dual_budget_10k_and_switcher(tmp_path):
     html_text = (cfg.docs_dir / "index.html").read_text(encoding="utf-8")
     assert 'id="btn-budget-15k"' in html_text
     assert 'id="btn-budget-10k"' in html_text
+    assert 'id="reliability-banner"' in html_text
+
+
+def test_watchlist_rejects_puretech_with_clear_reason(tmp_path, monkeypatch):
+    from bot_coche.web import app as web_app
+
+    cfg = Settings(db_path=tmp_path / "wpure.db", docs_dir=tmp_path / "docs")
+    app = create_app(cfg, with_scheduler=False)
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        web_app,
+        "fetch_single_url",
+        lambda u: RawListing(
+            source="watchlist",
+            external_id="w-pt",
+            url=u,
+            title="Peugeot 2008 1.2 PureTech Allure EAT8",
+            make="Peugeot",
+            model="2008",
+            year=2021,
+            km=42000,
+            price_cash=13500,
+            effective_price=13500,
+            fuel="Gasolina",
+        ),
+    )
+    r = client.post("/api/watchlist", json={"url": "https://example.com/2008-puretech"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["analyzed"] is True
+    assert body["accepted"] is False
+    assert "puretech" in body["rejection_reason"].lower()
+
 

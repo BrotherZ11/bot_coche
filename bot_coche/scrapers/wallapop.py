@@ -27,6 +27,9 @@ WALLAPOP_API_URL = "https://api.wallapop.com/api/v3/search"
 
 
 def _parse_wallapop_item(item: dict) -> RawListing | None:
+    flags = item.get("flags") or {}
+    if flags.get("sold") or flags.get("reserved") or flags.get("expired"):
+        return None
     attrs = item.get("type_attributes") or {}
     gearbox = str(attrs.get("gearbox") or "")
     if gearbox and "manual" in gearbox.lower():
@@ -185,9 +188,34 @@ def fetch_wallapop(settings: Settings, max_pages_per_query: int = 3) -> list[Raw
             "order_by": "newest",
             "min_sale_price": 4500,
             "max_sale_price": settings.budget10_exception_max_price_eur,
-            "max_km": 115000,
+            "max_km": 120000,
             "pages": 2,
         },
+        {
+            "name": "andalucia_10k_baratos",
+            "latitude": 36.7462,
+            "longitude": -5.1612,
+            "distance": 220000,
+            "order_by": "price_low_to_high",
+            "min_sale_price": 4500,
+            "max_sale_price": settings.budget10_exception_max_price_eur,
+            "max_km": 120000,
+            "pages": 2,
+        },
+        *[
+            {
+                "name": f"espana_10k_{brand}",
+                "latitude": 40.4168,
+                "longitude": -3.7038,
+                "keywords": brand,
+                "order_by": "newest",
+                "min_sale_price": 4500,
+                "max_sale_price": settings.budget10_exception_max_price_eur,
+                "max_km": 120000,
+                "pages": 2 if brand in ("toyota", "hyundai", "kia", "seat", "skoda", "volkswagen") else 1,
+            }
+            for brand in ("toyota", "hyundai", "kia", "seat", "skoda", "volkswagen", "honda", "suzuki", "mazda", "dacia")
+        ],
     ]
 
     results: dict[str, RawListing] = {}
@@ -231,6 +259,6 @@ def fetch_wallapop(settings: Settings, max_pages_per_query: int = 3) -> list[Raw
                 next_page = (payload.get("meta") or {}).get("next_page")
                 if not next_page:
                     break
-                time.sleep(0.35)
+                time.sleep(0.25)
 
     return list(results.values())

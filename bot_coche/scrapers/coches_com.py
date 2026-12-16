@@ -158,12 +158,15 @@ def fetch_coches_com(settings: Settings, max_pages: int = 5) -> list[RawListing]
         f"{BASE_URL}/coches-segunda-mano/automaticos-en-granada.htm?precio_hasta={settings.exception_max_price_eur}&km_hasta={settings.exception_max_km}",
         f"{BASE_URL}/km0/coches-automaticos.htm?precio_hasta={settings.exception_max_price_eur}",
     ] + [
-        # Seccion Presupuesto <= 10.000 EUR (España + Málaga/Sevilla)
-        f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm?precio_hasta={b10}&km_hasta=115000&page={p}"
+        # Seccion Presupuesto <= 10.000 EUR (España + Andalucia + marcas fiables)
+        f"{BASE_URL}/coches-segunda-mano/coches-automaticos.htm?precio_hasta={b10}&km_hasta=120000&page={p}"
         for p in range(1, 4)
     ] + [
-        f"{BASE_URL}/coches-segunda-mano/automaticos-en-malaga.htm?precio_hasta={b10}&km_hasta=115000",
-        f"{BASE_URL}/coches-segunda-mano/automaticos-en-sevilla.htm?precio_hasta={b10}&km_hasta=115000",
+        f"{BASE_URL}/coches-segunda-mano/automaticos-en-{prov}.htm?precio_hasta={b10}&km_hasta=120000"
+        for prov in ("malaga", "sevilla", "cadiz", "cordoba", "granada")
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/{slug}-automaticos.htm?precio_hasta={b10}&km_hasta=120000"
+        for slug in ("toyota", "hyundai", "kia", "seat", "skoda", "volkswagen", "dacia", "honda", "suzuki", "mazda")
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls:
@@ -188,5 +191,5 @@ def fetch_coches_com(settings: Settings, max_pages: int = 5) -> list[RawListing]
                 parsed = _parse_coches_com_item(item, links_map)
                 if parsed:
                     results[parsed.external_id] = parsed
-            time.sleep(0.35)
+            time.sleep(0.25)
     return list(results.values())

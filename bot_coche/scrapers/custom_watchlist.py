@@ -12,7 +12,13 @@ from bs4 import BeautifulSoup
 
 from ..config import BASE_DIR, Settings
 from ..models import RawListing
-from ..scoring import NON_PENINSULA_SUBSTRINGS, _is_damaged, _is_microcar_or_hook, score_listing
+from ..scoring import (
+    NON_PENINSULA_SUBSTRINGS,
+    _is_damaged,
+    _is_microcar_or_hook,
+    check_mechanical_reliability,
+    score_listing,
+)
 from .base import (
     DEFAULT_HEADERS,
     detect_equipment,
@@ -439,6 +445,9 @@ def diagnose_rejection_reason(raw: RawListing, settings: Settings) -> str:
         return "El anuncio parece tener cambio manual (el ranking solo admite automáticos)."
     if _is_damaged(raw):
         return "El anuncio menciona avería, siniestro o venta exclusiva para profesionales."
+    rel_reject = check_mechanical_reliability(raw)
+    if rel_reject:
+        return rel_reject
     if is_fewer_than_5_seats(raw.title, raw.make, raw.model, raw.description):
         return "Vehículo de menos de 5 plazas (el ranking solo admite coches de 5 plazas)."
     if strip_accents(raw.fuel or "").lower() == "electrico" and not is_long_range_ev(

@@ -85,10 +85,7 @@ def test_puretech_warning_and_exception_rule():
         has_screen=True,
     )
     scored = score_listing(puretech, s)
-    assert scored is not None
-    assert scored.is_exception is True
-    assert scored.exception_worthy is False
-    assert any("PureTech" in w for w in scored.warnings)
+    assert scored is None
 
     # Un Toyota Corolla hibrido muy bien equipado a 15.400€ y 30.000 km en Malaga SI merece excepcion
     corolla = RawListing(
@@ -297,7 +294,7 @@ def test_canary_exclusion_baleares_penalty_and_stellantis_edcs6():
     assert not any("PureTech" in w for w in sc_edcs.warnings)
     assert any("Cadena de distribución" in p for p in sc_edcs.pros)
 
-    # Ford 2.0 EcoBlue debe incluir aviso de correa humeda
+    # Ford 2.0 EcoBlue lleva correa humeda -> rechazado por auditoria mecanica
     ecoblue = RawListing(
         source="autoscout24",
         external_id="f-eco",
@@ -314,8 +311,7 @@ def test_canary_exclusion_baleares_penalty_and_stellantis_edcs6():
         province="Madrid",
     )
     sc_eco = score_listing(ecoblue, s)
-    assert sc_eco is not None
-    assert any("EcoBlue" in w for w in sc_eco.warnings)
+    assert sc_eco is None
 
 
 def test_five_seats_only_and_no_garage_ev_policy():
@@ -513,63 +509,42 @@ def test_motos_buggies_rejected_and_10k_mechanical_rules():
     assert score_listing(forza, s) is None
     assert score_listing(buguy, s) is None
 
-    bluehdi = score_listing(
-        RawListing(
-            source="autocasion",
-            external_id="hdi-1",
-            url="https://example.com/hdi",
-            title="Peugeot 2008 1.5 BlueHDi Allure EAT8",
-            make="Peugeot",
-            model="2008",
-            year=2019,
-            km=78000,
-            effective_price=9800,
-            price_cash=9800,
-            fuel="Diésel",
-            has_camera=True,
-        ),
-        s,
-    )
-    assert bluehdi is not None
-    assert any("1.5 BlueHDi" in w for w in bluehdi.warnings)
+    # Motores y cajas de alto riesgo rechazados de raiz antes de entrar en el ranking
+    high_risk_samples = [
+        RawListing(source="autocasion", external_id="hdi-1", url="https://example.com/hdi", title="Peugeot 2008 1.5 BlueHDi Allure EAT8", make="Peugeot", model="2008", year=2019, km=78000, effective_price=9800, price_cash=9800, fuel="Diésel"),
+        RawListing(source="autoscout24", external_id="tce12-1", url="https://example.com/tce12", title="Renault Captur 1.2 TCe Zen EDC Automático", make="Renault", model="Captur", year=2016, km=74000, effective_price=9500, price_cash=9500, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="tce120", url="https://example.com/tce120", title="Renault Captur TCe Energy Zen 120 EDC", make="Renault", model="Captur", year=2015, km=60000, effective_price=10500, price_cash=10500, fuel="Gasolina"),
+        RawListing(source="wallapop", external_id="juke-cvt", url="https://example.com/juke", title="Nissan Juke 1.6 Xtronic CVT Tekna Automático", make="Nissan", model="Juke", year=2017, km=71000, effective_price=9600, price_cash=9600, fuel="Gasolina"),
+        RawListing(source="wallapop", external_id="p208-imp", url="https://example.com/p208", title="Peugeot 208 2017", make="Peugeot", model="208", year=2017, km=35000, effective_price=7900, price_cash=7900, fuel="Gasolina"),
+        RawListing(source="wallapop", external_id="corsa-12t", url="https://example.com/corsa12t", title="Opel Corsa 1.2T 74 kW", make="Opel", model="Corsa", year=2022, km=25000, effective_price=10900, price_cash=10900, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="cross-12t", url="https://example.com/cross12t", title="Opel Crossland X 1.2T S&S Innovation Aut. 110", make="Opel", model="Crossland X", year=2019, km=68000, effective_price=10500, price_cash=10500, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="ford-eb", url="https://example.com/eb", title="Ford Focus 2.0 Ecoblue Titanium Aut. 150", make="Ford", model="Focus", year=2020, km=26000, effective_price=12740, price_cash=12740, fuel="Diésel"),
+        RawListing(source="autoscout24", external_id="ford-ebo", url="https://example.com/ebo", title="Ford Fiesta 1.0 EcoBoost Titanium Auto", make="Ford", model="Fiesta", year=2018, km=55000, effective_price=9900, price_cash=9900, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="ford-ps", url="https://example.com/ps", title="Ford Focus 1.5 TDCi PowerShift", make="Ford", model="Focus", year=2017, km=70000, effective_price=9200, price_cash=9200, fuel="Diésel"),
+        RawListing(source="autoscout24", external_id="dacia-er", url="https://example.com/er", title="Dacia Sandero 0.9 TCE Laureate Easy-R", make="Dacia", model="Sandero", year=2019, km=62000, effective_price=9500, price_cash=9500, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="c4-etg", url="https://example.com/etg", title="Citroën C4 1.6 e-HDi ETG6", make="Citroen", model="C4", year=2015, km=85000, effective_price=8200, price_cash=8200, fuel="Diésel"),
+        RawListing(source="autoscout24", external_id="thp-1", url="https://example.com/thp", title="Peugeot 308 1.6 THP Allure Automático", make="Peugeot", model="308", year=2015, km=72000, effective_price=8900, price_cash=8900, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="dsg-14", url="https://example.com/dsg14", title="Volkswagen Polo 1.2 TSI DSG", make="Volkswagen", model="Polo", year=2014, km=78000, effective_price=8900, price_cash=8900, fuel="Gasolina"),
+        RawListing(source="wallapop", external_id="rob-1", url="https://example.com/rob1", title="Mitsubishi Outlander 2016", make="Mitsubishi", model="Outlander", year=2016, km=74000, effective_price=5800, price_cash=5800, description="Coche robado recuperado con embargo"),
+    ]
+    for bad in high_risk_samples:
+        assert score_listing(bad, s) is None, f"Debió rechazarse: {bad.title}"
 
-    tce12 = score_listing(
-        RawListing(
-            source="autoscout24",
-            external_id="tce12-1",
-            url="https://example.com/tce12",
-            title="Renault Captur 1.2 TCe Zen EDC Automático",
-            make="Renault",
-            model="Captur",
-            year=2016,
-            km=74000,
-            effective_price=9500,
-            price_cash=9500,
-            fuel="Gasolina",
-        ),
-        s,
-    )
-    assert tce12 is not None
-    assert any("1.2 TCe" in w for w in tce12.warnings)
-
-    juke_cvt = score_listing(
-        RawListing(
-            source="wallapop",
-            external_id="juke-cvt",
-            url="https://example.com/juke",
-            title="Nissan Juke 1.6 Xtronic CVT Tekna Automático",
-            make="Nissan",
-            model="Juke",
-            year=2017,
-            km=71000,
-            effective_price=9600,
-            price_cash=9600,
-            fuel="Gasolina",
-        ),
-        s,
-    )
-    assert juke_cvt is not None
-    assert any("CVT Jatco/Xtronic" in w for w in juke_cvt.warnings)
+    # Modelos fiables aceptados con insignia de fiabilidad verificada
+    reliable_samples = [
+        RawListing(source="coches_com", external_id="ok-yaris", url="https://example.com/ok1", title="Toyota Yaris 1.5 Hybrid Style", make="Toyota", model="Yaris", year=2018, km=62000, effective_price=9400, price_cash=9400, fuel="Híbrido"),
+        RawListing(source="clicars", external_id="ok-208h", url="https://example.com/ok2", title="Peugeot 208 1.2 Hybrid Style e-DCS6 110", make="Peugeot", model="208", year=2025, km=31000, effective_price=14990, price_cash=14990, fuel="Híbrido"),
+        RawListing(source="autoscout24", external_id="ok-corsa14", url="https://example.com/ok3", title="Opel Corsa 1.4 Selective Automático", make="Opel", model="Corsa", year=2017, km=58000, effective_price=8900, price_cash=8900, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="ok-clio13", url="https://example.com/ok4", title="Renault Clio 1.3 TCe Zen EDC 130", make="Renault", model="Clio", year=2020, km=54000, effective_price=12500, price_cash=12500, fuel="Gasolina"),
+        RawListing(source="autoscout24", external_id="ok-ibiza", url="https://example.com/ok5", title="Seat Ibiza 1.0 TSI DSG Style", make="Seat", model="Ibiza", year=2018, km=64000, effective_price=10800, price_cash=10800, fuel="Gasolina"),
+        RawListing(source="wallapop", external_id="ok-i20", url="https://example.com/ok6", title="Hyundai i20 1.0 TGDI DCT Tecno", make="Hyundai", model="i20", year=2020, km=59000, effective_price=10900, price_cash=10900, fuel="Gasolina"),
+        RawListing(source="coches_com", external_id="ok-ceed", url="https://example.com/ok7", title="Kia Ceed 1.4 T-GDi DCT Drive", make="Kia", model="Ceed", year=2019, km=69000, effective_price=11900, price_cash=11900, fuel="Gasolina"),
+        RawListing(source="autohero", external_id="ok-swift", url="https://example.com/ok8", title="Suzuki Swift 1.2 Dualjet GLX Auto", make="Suzuki", model="Swift", year=2020, km=41000, effective_price=10900, price_cash=10900, fuel="Híbrido"),
+    ]
+    for good in reliable_samples:
+        sc = score_listing(good, s)
+        assert sc is not None, f"Debió aceptarse: {good.title}"
+        assert any("Fiabilidad verificada" in p for p in sc.pros)
 
 
 def test_dual_budget_score_10k_calibration():

@@ -433,19 +433,30 @@ def looks_like_financed_price(
 
 
 _DAMAGED_KEYWORDS = (
-    "averiado", "averia grave", "siniestro", "siniestrado", "para piezas",
-    "despiece", "no arranca", "golpe frontal", "golpe trasero", "caja rota",
+    "averiado", "averiada", "averia grave", "con averia", "tiene averia", "siniestro", "siniestrado",
+    "para piezas", "despiece", "no arranca", "golpe frontal", "golpe trasero", "caja rota",
     "cambio roto", "motor roto", "culata", "inundado", "inundacion", "se inundo",
     "dana", "accidentado", "para reparar", "a reparar", "no da contacto",
     "siniestradosyaveriados", "peritacion", "autoventa a profesionales",
     "venta a profesionales", "solo profesionales", "airbag saltado",
     "airbags saltados", "chasis doblado", "desguace", "[averiado/siniestro]",
+    "[anuncio_retirado]", "recuperado de robo", "solo exportacion", "para exportacion",
+    "fallo motor", "fallo caja", "fallo cambio", "fallo bateria", "bateria degradada",
+)
+
+_DAMAGED_PATTERNS = (
+    r"\brob(?:ad[oa]|aron)\b",
+    r"\b(?:con|tiene|por|carga\s+de)\s+embargo\b",
+    r"\bembargad[oa]\b",
+    r"\breserva\s+de\s+dominio\b",
+    r"\b(?:da|con|pega)\s+tirones\b|\btirones\s+en\b",
 )
 
 _BENIGN_DAMAGE_PATTERNS = (
     r"\bseguro\s+(?:de\s+)?(?:credito\s+y\s+)?siniestro\b",
     r"\b(?:cobertura|garantia|poliza|proteccion|asistencia)\s+(?:ante|por|de|en\s+caso\s+de)\s+(?:averia|siniestro|dano)s?\b",
-    r"\b(?:sin|libre\s+de|cero|0|ningun)\s+(?:[a-z]+\s+){0,2}(?:golpes?|siniestros?|averias?|danos?|accidentes?)(?:\s+(?:estructurales?|ni\s+(?:siniestros?|averias?|golpes?|danos?|accidentes?)))*\b",
+    r"\b(?:sin|libre\s+de|cero|0|ningun)\s+(?:[a-z]+\s+){0,2}(?:golpes?|siniestros?|averias?|danos?|accidentes?|tirones?|fallos?)(?:\s+(?:estructurales?|ni\s+(?:siniestros?|averias?|golpes?|danos?|accidentes?)))*\b",
+    r"\b(?:sin|libre\s+de|cancelacion\s+de)\s+(?:cargas?\s+(?:ni|o)\s+)?(?:embargos?|reserva\s+de\s+dominio)\b",
     r"\bno\s+(?:ha\s+sufrido|tiene)\s+(?:ningun\s+)?(?:siniestro|golpe|accidente|averia)\b",
 )
 
@@ -455,7 +466,9 @@ def has_salvage_or_damage_text(text: str) -> bool:
     cleaned = strip_accents(text or "").lower()
     for pat in _BENIGN_DAMAGE_PATTERNS:
         cleaned = re.sub(pat, " ", cleaned)
-    return any(kw in cleaned for kw in _DAMAGED_KEYWORDS)
+    if any(kw in cleaned for kw in _DAMAGED_KEYWORDS):
+        return True
+    return any(re.search(pat, cleaned) for pat in _DAMAGED_PATTERNS)
 
 
 def extract_cash_and_financed_prices(

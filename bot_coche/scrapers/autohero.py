@@ -120,7 +120,7 @@ def fetch_autohero(settings: Settings, max_pages: int = 4) -> list[RawListing]:
     results: dict[str, RawListing] = {}
     queries = [
         (settings.exception_max_price_eur, settings.exception_max_km, max_pages),
-        (settings.budget10_exception_max_price_eur, 115000, 2),
+        (settings.budget10_exception_max_price_eur, 120000, 3),
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for max_p, max_k, pages in queries:

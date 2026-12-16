@@ -1,10 +1,12 @@
-"""Enriquecedor de fichas: visita anuncios prometedores para confirmar camara/pantalla, plazas y precio contado."""
+"""Enriquecedor de fichas: confirma vigencia real, camara/pantalla, plazas y precio contado."""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+import json
 import re
+from typing import TYPE_CHECKING, Any, Callable
 import httpx
 from bs4 import BeautifulSoup
 
@@ -20,6 +22,71 @@ from .scrapers.base import (
     parse_hp,
     strip_accents,
 )
+
+if TYPE_CHECKING:
+    from .database import Database
+
+DEAD_PAGE_PHRASES = (
+    "este anuncio ya no esta disponible",
+    "este vehiculo ya ha sido vendido",
+    "este coche ya se ha vendido",
+    "vehiculo vendido",
+    "coche vendido",
+    "anuncio eliminado",
+    "anuncio caducado",
+    "ya no esta publicado",
+    "esta oferta ya no esta disponible",
+    "este anuncio no existe",
+    "oferta finalizada",
+    "vehiculo no disponible",
+    "offer is no longer available",
+    "has been sold",
+)
+
+
+def _is_listing_dead_response(url: str, resp: httpx.Response) -> tuple[bool, str]:
+    """Comprueba si la URL devuelve 404/410, redirige a portada/buscador o indica vendido/reservado."""
+    if resp.status_code in (404, 410):
+        return True, f"HTTP {resp.status_code}"
+    if resp.status_code in (403, 429) or resp.status_code >= 500:
+        return False, "blocked"
+    if resp.status_code != 200:
+        return False, ""
+
+    orig_low = url.lower()
+    final_url = str(resp.url).lower()
+    if "autoscout24." in orig_low and ("/lst" in final_url or "/anuncios/" not in final_url):
+        return True, "Redirección fuera del anuncio AutoScout24"
+    if "wallapop." in orig_low and "/item/" not in final_url:
+        return True, "Redirección fuera del anuncio Wallapop"
+    if "coches.com" in orig_low and "id=" not in final_url and "/ocasion-" not in final_url:
+        return True, "Redirección fuera del anuncio Coches.com"
+    if "autohero." in orig_low and "/search" in final_url and "/id/" not in final_url:
+        return True, "Redirección fuera del anuncio Autohero"
+    if "flexicar." in orig_low and (final_url.rstrip("/").endswith("/segunda-mano") or final_url.rstrip("/").endswith("/coches-ocasion")):
+        return True, "Redirección fuera del anuncio Flexicar"
+
+    html = resp.text or ""
+    if "wallapop." in orig_low:
+        m_nd = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if m_nd:
+            try:
+                nd = json.loads(m_nd.group(1))
+                item_obj = nd.get("props", {}).get("pageProps", {}).get("item") or {}
+                flags = item_obj.get("flags") or {}
+                if flags.get("sold") or flags.get("reserved") or flags.get("expired") or flags.get("onHold"):
+                    return True, "Wallapop vendido/reservado/caducado"
+            except Exception:
+                pass
+
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup(["script", "style", "noscript", "header", "footer", "nav"]):
+        tag.decompose()
+    body_norm = strip_accents(soup.get_text(" ", strip=True)).lower()
+    for phrase in DEAD_PAGE_PHRASES:
+        if phrase in body_norm:
+            return True, f"Anuncio retirado ({phrase})"
+    return False, ""
 
 ENRICHABLE_SOURCES = {
     "autoscout24",
@@ -39,6 +106,11 @@ ENRICHABLE_SOURCES = {
 def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
     try:
         resp = client.get(item.url)
+        dead, reason = _is_listing_dead_response(item.url, resp)
+        if dead:
+            if "[ANUNCIO_RETIRADO]" not in item.description:
+                item.description = f"[ANUNCIO_RETIRADO] ({reason}) {item.description}".strip()
+            return True
         if resp.status_code != 200:
             return False
         soup = BeautifulSoup(resp.text, "lxml")
@@ -144,7 +216,8 @@ def enrich_listings(listings: list[RawListing], settings: Settings) -> int:
         if prelim is None:
             continue
 
-        scored_candidates.append((item, needs_price, prelim.score))
+        best_sc = max(prelim.score, prelim.score_10k or 0)
+        scored_candidates.append((item, needs_price, best_sc))
 
     scored_candidates.sort(
         key=lambda t: (
@@ -166,3 +239,62 @@ def enrich_listings(listings: list[RawListing], settings: Settings) -> int:
                 if fut.result():
                     enriched += 1
     return enriched
+
+
+def verify_listings_liveness(
+    db: "Database",
+    settings: Settings,
+    seen_keys: set[tuple[str, str]],
+    max_checks: int = 160,
+    client_factory: Callable[[], httpx.Client] | None = None,
+) -> dict[str, int]:
+    """Comprueba URLs activas no vistas en este escaneo y purga las vendidas o retiradas."""
+    candidates = db.get_unseen_active_for_liveness(seen_keys, limit=max_checks)
+    if not candidates:
+        return {"checked": 0, "removed_dead": 0, "confirmed_live": 0, "skipped_blocked": 0}
+
+    def _probe(client: httpx.Client, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+        try:
+            resp = client.get(row["url"])
+            dead, reason = _is_listing_dead_response(row["url"], resp)
+            if dead:
+                return row, "dead", reason
+            if reason == "blocked" or resp.status_code != 200:
+                return row, "blocked", reason or f"HTTP {resp.status_code}"
+            return row, "live", ""
+        except Exception:
+            return row, "blocked", "timeout"
+
+    factory = client_factory or (
+        lambda: httpx.Client(
+            headers=DEFAULT_HEADERS,
+            timeout=7.5,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
+        )
+    )
+
+    removed_dead = 0
+    confirmed_live = 0
+    skipped_blocked = 0
+    with factory() as client:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            futures = [pool.submit(_probe, client, row) for row in candidates]
+            for fut in as_completed(futures):
+                row, state, reason = fut.result()
+                rid = int(row["id"])
+                if state == "dead":
+                    db.mark_listing_dead(rid, reason=reason or "Anuncio retirado/vendido")
+                    removed_dead += 1
+                elif state == "live":
+                    db.touch_last_seen(rid)
+                    confirmed_live += 1
+                else:
+                    skipped_blocked += 1
+
+    return {
+        "checked": len(candidates),
+        "removed_dead": removed_dead,
+        "confirmed_live": confirmed_live,
+        "skipped_blocked": skipped_blocked,
+    }

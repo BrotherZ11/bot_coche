@@ -248,16 +248,17 @@ def test_reconcile_and_rescore_purges_4seats_and_fixes_electric_mokka(tmp_path):
                 first_seen_at, last_seen_at
             ) VALUES
             ('wallapop', 'wp-aygo', 'fp-aygo', 'https://es.wallapop.com/item/aygo', 'Toyota Aygo X Cross 1.0 Play', 'Toyota', 'Aygo X', 2023, 6340, 15399, 15399, 'Eléctrico', '0', 'Madrid', 'Elevalunas eléctricos', 78, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'),
-            ('wallapop', 'wp-mokka', 'fp-mokka', 'https://es.wallapop.com/item/mokka', 'Opel Mokka 1.2 Turbo GS Line', 'Opel', 'Mokka', 2022, 73643, 14499, 14499, 'Eléctrico', '0', 'Barcelona', 'Gasolina automático con elevalunas eléctricos', 74, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')
+            ('wallapop', 'wp-puretech', 'fp-pt', 'https://es.wallapop.com/item/pt', 'Peugeot 208 1.2 PureTech Allure', 'Peugeot', '208', 2020, 45000, 10500, 10500, 'Gasolina', 'C', 'Madrid', 'Correa humeda', 72, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'),
+            ('wallapop', 'wp-corsa14', 'fp-c14', 'https://es.wallapop.com/item/corsa14', 'Opel Corsa 1.4 Selective Automático', 'Opel', 'Corsa', 2018, 62000, 9900, 9900, 'Eléctrico', '0', 'Barcelona', 'Gasolina automático con elevalunas eléctricos', 74, '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')
             """
         )
 
     res = db.reconcile_and_rescore_db(s)
-    assert res["removed"] == 1
+    assert res["removed"] == 2
     assert res["fixed_fuel"] >= 1
     rows = db.get_all_listings_for_export()
     assert len(rows) == 1
-    assert rows[0]["external_id"] == "wp-mokka"
+    assert rows[0]["external_id"] == "wp-corsa14"
     assert rows[0]["fuel"] == "Gasolina"
     assert rows[0]["dgt_label"] == "C"
 
@@ -337,4 +338,71 @@ def test_get_listings_budget_10k_filters_and_sorts(tmp_path):
 
     rows_15k = db.get_listings(tab="ranking", budget="15k")
     assert len(rows_15k) == 3
+
+
+def test_verify_listings_liveness_purges_dead_and_keeps_live_or_blocked(tmp_path):
+    import json
+    import httpx
+    from bot_coche.detail_enricher import verify_listings_liveness
+
+    s = Settings()
+    db = Database(tmp_path / "liveness.db")
+
+    specs = [
+        ("dead-404", "https://www.autoscout24.es/anuncios/dead-404", 41000, 2019),
+        ("dead-410", "https://www.autoscout24.es/anuncios/dead-410", 52000, 2020),
+        ("dead-wlp", "https://es.wallapop.com/item/yaris-sold-1", 63000, 2021),
+        ("live-200", "https://www.autoscout24.es/anuncios/live-200", 34000, 2022),
+        ("blocked-403", "https://www.autocasion.com/coches-segunda-mano/blocked-403", 74000, 2018),
+    ]
+    for eid, url, km_val, yr_val in specs:
+        sc = score_listing(
+            RawListing(
+                source="wallapop" if "wallapop" in url else "autoscout24",
+                external_id=eid,
+                url=url,
+                title=f"Toyota Yaris 1.5 Hybrid {eid}",
+                make="Toyota",
+                model="Yaris",
+                year=yr_val,
+                km=km_val,
+                price_cash=11000,
+                effective_price=11000,
+                fuel="Híbrido",
+            ),
+            s,
+        )
+        assert sc is not None
+        db.upsert_listing(sc)
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "dead-404" in u:
+            return httpx.Response(404, request=request)
+        if "dead-410" in u:
+            return httpx.Response(410, request=request)
+        if "yaris-sold-1" in u:
+            nd = json.dumps({"props": {"pageProps": {"item": {"flags": {"sold": True}}}}})
+            html = f'<html><script id="__NEXT_DATA__" type="application/json">{nd}</script></html>'
+            return httpx.Response(200, text=html, request=request)
+        if "blocked-403" in u:
+            return httpx.Response(403, request=request)
+        return httpx.Response(200, text="<html><body><h1>Toyota Yaris Hybrid disponible</h1></body></html>", request=request)
+
+    transport = httpx.MockTransport(_handler)
+    res = verify_listings_liveness(
+        db,
+        s,
+        seen_keys=set(),
+        max_checks=20,
+        client_factory=lambda: httpx.Client(transport=transport),
+    )
+    assert res["checked"] == 5
+    assert res["removed_dead"] == 3
+    assert res["confirmed_live"] == 1
+    assert res["skipped_blocked"] == 1
+
+    surviving_ids = {r["external_id"] for r in db.get_all_listings_for_export()}
+    assert surviving_ids == {"live-200", "blocked-403"}
+
 

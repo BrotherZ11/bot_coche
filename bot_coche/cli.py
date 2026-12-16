@@ -12,6 +12,7 @@ from rich.table import Table
 
 from .config import Settings
 from .database import Database
+from .detail_enricher import verify_listings_liveness
 from .notifier import TelegramNotifier, format_url_analysis_reply
 from .runner import SCRAPER_REGISTRY, export_static_ranking, run_scan
 from .scrapers.custom_watchlist import analyze_and_save_url
@@ -44,6 +45,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         f"[bold]Nuevos:[/bold] {summary.new_saved} | "
         f"[bold]Bajadas:[/bold] {summary.price_drops} | "
         f"[bold]Enriquecidos:[/bold] {summary.enriched} | "
+        f"[bold]Retirados purgados:[/bold] {summary.dead_removed} | "
         f"[bold]Notificados:[/bold] {summary.notified}"
     )
     return 0
@@ -125,6 +127,26 @@ def _cmd_export_static(_: argparse.Namespace) -> int:
     db = Database(settings.db_path)
     out = export_static_ranking(db, settings)
     print(f"Exportado: {out}")
+    return 0
+
+
+def _cmd_cleanup(_: argparse.Namespace) -> int:
+    settings = Settings.from_env()
+    db = Database(settings.db_path)
+    console = Console()
+    clean_res = db.deduplicate_and_clean_db()
+    rescore_res = db.reconcile_and_rescore_db(settings)
+    live_res = verify_listings_liveness(db, settings, seen_keys=set(), max_checks=400)
+    stale_cnt = db.prune_stale_listings(max_age_days=3)
+    purged_disc = db.purge_old_discarded(max_age_days=7)
+    out = export_static_ranking(db, settings)
+    console.print(
+        f"[bold green]Limpieza completada:[/bold green] "
+        f"re-auditados/eliminados={rescore_res['removed']} | "
+        f"duplicados/manuales={clean_res['merged_dupes'] + clean_res['removed_manual']} | "
+        f"comprobados_url={live_res['checked']} (retirados={live_res['removed_dead']}, vivos={live_res['confirmed_live']}, bloqueados={live_res['skipped_blocked']}) | "
+        f"caducados_3d={stale_cnt} | purgados_disc={purged_disc} | exportado={out}"
+    )
     return 0
 
 
@@ -273,6 +295,9 @@ def main() -> int:
 
     p_exp = sub.add_parser("export-static", help="Regenera docs/index.html")
     p_exp.set_defaults(func=_cmd_export_static)
+
+    p_cln = sub.add_parser("cleanup", help="Audita fiabilidad y verifica anuncios vivos en la BD")
+    p_cln.set_defaults(func=_cmd_cleanup)
 
     p_add = sub.add_parser("add-url", help="Analiza, valora y añade una URL concreta al ranking")
     p_add.add_argument("url", nargs="?", default="", help="URL del anuncio a analizar")

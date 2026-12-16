@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import Settings
 from .database import Database, utc_now_iso
-from .detail_enricher import enrich_listings
+from .detail_enricher import enrich_listings, verify_listings_liveness
 from .models import RawListing
 from .notifier import TelegramNotifier, format_top10_ranking, format_url_analysis_reply, should_notify_listing
 from .scoring import score_listing
@@ -58,6 +58,7 @@ class ScanSummary:
     notified: int
     enriched: int
     source_stats: dict[str, dict]
+    dead_removed: int = 0
 
 
 def export_static_ranking(db: Database, settings: Settings) -> str:
@@ -199,11 +200,14 @@ def run_scan(
             ok_sources += 1
             db.record_source_run(src, now_iso, now_iso, "ok", st["found"], st["new"], "")
 
+    seen_keys = {(r.source, r.external_id) for r in all_raw}
     if ok_sources >= 3:
-        db.prune_stale_listings(max_age_days=7)
+        db.prune_stale_listings(max_age_days=3)
 
     db.deduplicate_and_clean_db()
     db.reconcile_and_rescore_db(settings)
+    liveness = verify_listings_liveness(db, settings, seen_keys=seen_keys, max_checks=150)
+    db.purge_old_discarded(max_age_days=7)
 
     top10_rows = db.get_listings(tab="ranking", budget="15k", limit=10)
     rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}
@@ -274,4 +278,5 @@ def run_scan(
         notified=notified,
         enriched=enriched,
         source_stats=source_stats,
+        dead_removed=liveness.get("removed_dead", 0),
     )

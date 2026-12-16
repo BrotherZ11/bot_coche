@@ -133,11 +133,19 @@ def fetch_autocasion(settings: Settings, max_pages: int = 5) -> list[RawListing]
     ] + [
         f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={b10}&direction=desc&sort=updated_at&page={p}"
         for p in range(1, 4)
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={b10}&direction=asc&sort=price&page={p}"
+        for p in range(1, 4)
+    ] + [
+        f"{BASE_URL}/coches-segunda-mano/{slug}-cambio-automatic?precio_hasta={b10}&direction=asc&sort=price"
+        for slug in ("toyota", "hyundai", "kia", "seat", "skoda", "volkswagen")
     ]
 
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
         for url in urls:
             resp = client.get(url)
+            if resp.status_code == 404:
+                continue
             if resp.status_code in (403, 429):
                 # Bloqueo anti-bot en IP de datacenter; salir limpiamente sin romper el escaneo
                 return list(results.values())
@@ -145,5 +153,5 @@ def fetch_autocasion(settings: Settings, max_pages: int = 5) -> list[RawListing]
             for item in _parse_autocasion_page(resp.text):
                 if (item.effective_price or 0) <= settings.exception_max_price_eur:
                     results[item.external_id] = item
-            time.sleep(0.35)
+            time.sleep(0.25)
     return list(results.values())

@@ -858,6 +858,70 @@ class Database:
                 (source, external_id),
             )
 
+    def delete_by_id(self, listing_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM price_history WHERE listing_id = ?", (listing_id,))
+            conn.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+
+    def mark_listing_dead(self, listing_id: int, reason: str = "Anuncio retirado/vendido") -> None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT user_status, user_note FROM listings WHERE id = ?", (listing_id,)).fetchone()
+            if not row:
+                return
+            if row["user_status"] == "favorite":
+                old_note = (row["user_note"] or "").strip()
+                new_note = f"{old_note} · {reason}".strip(" ·") if reason not in old_note else old_note
+                conn.execute(
+                    "UPDATE listings SET user_status = 'discarded', user_note = ? WHERE id = ?",
+                    (new_note[:1000], listing_id),
+                )
+            else:
+                conn.execute("DELETE FROM price_history WHERE listing_id = ?", (listing_id,))
+                conn.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+
+    def touch_last_seen(self, listing_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE listings SET last_seen_at = ? WHERE id = ?",
+                (utc_now_iso(), listing_id),
+            )
+
+    def purge_old_discarded(self, max_age_days: int = 7) -> int:
+        """Elimina definitivamente descartados antiguos para mantener limpio data.json."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).replace(microsecond=0).isoformat()
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM listings WHERE user_status = 'discarded' AND last_seen_at < ?",
+                (cutoff,),
+            )
+            return cur.rowcount
+
+    def get_unseen_active_for_liveness(
+        self,
+        exclude_keys: set[tuple[str, str]],
+        limit: int = 160,
+    ) -> list[dict[str, Any]]:
+        """Devuelve anuncios activos no vistos en este ciclo priorizando Top 10k/15k y mas antiguos."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, source, external_id, url, title, user_status, last_seen_at, score, score_10k
+                FROM listings
+                WHERE user_status != 'discarded'
+                ORDER BY MAX(COALESCE(score_10k, 0), COALESCE(score, 0)) DESC, last_seen_at ASC
+                LIMIT ?
+                """,
+                (max(limit * 3, 400),),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            if (r["source"], r["external_id"]) in exclude_keys:
+                continue
+            out.append(dict(r))
+            if len(out) >= limit:
+                break
+        return out
+
     def get_unverified_autoscout_rows(self, limit: int = 25) -> list[RawListing]:
         """Devuelve anuncios cacheados de AutoScout24 cuyo precio al contado aun no se ha verificado en ficha."""
         with self.connect() as conn:

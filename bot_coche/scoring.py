@@ -54,15 +54,18 @@ DAMAGED_KEYWORDS = (
     "siniestradosyaveriados", "peritacion", "autoventa a profesionales",
     "venta a profesionales", "solo profesionales", "airbag saltado",
     "airbags saltados", "chasis doblado", "desguace", "[averiado/siniestro]",
+    "[anuncio_retirado]",
 )
 
 MICROCARS = (
     "twizy", "citroen ami", "topolino", "aixam", "ligier", "microcar",
     "chatenet", "casalini", "quadriciclo", "cuadriciclo", "sin carnet",
     "forza", "xmax", "tmax", "nmax", "pcx", "sh125", "sh300", "adv350",
+    "nc750", "nc 750", "x-adv", "xadv", "africa twin", "v-strom", "cbr",
+    "manillar", "punos calefactables", "punos calefactados", "top case", "maletas laterales",
     "vespa", "piaggio", "kymco", "scooter", "motocicleta", "ciclomotor",
     "buggy", "buguy", "quad", "atv", "utv", "autocaravana", "caravana",
-    "remolque", "camion",
+    "remolque", "camion", "mirai", "hidrogeno", "pila de combustible",
 )
 
 MANUAL_ONLY_PATTERNS = (
@@ -106,7 +109,7 @@ def _is_microcar_or_hook(raw: RawListing, effective_price: int) -> bool:
     # Precios gancho/entrada irreales para coches modernos
     if effective_price < 3500:
         return True
-    if raw.year and raw.year >= 2019 and effective_price < 5500:
+    if raw.year and raw.year >= 2017 and effective_price < 5500:
         return True
     # Rechazar anuncios gancho/errata con kilometraje casi cero en coches antiguos/baratos
     if raw.km is not None and raw.km <= 50 and raw.year is not None and raw.year <= 2023 and effective_price < 9000:
@@ -114,11 +117,145 @@ def _is_microcar_or_hook(raw: RawListing, effective_price: int) -> bool:
     return False
 
 
+def _is_stellantis_hybrid_48v(model_norm: str, fuel_norm: str, combined_text: str, year: int | None) -> bool:
+    """True para la nueva familia Hybrid 48V Gen 3 con cadena y caja e-DCS6/e-DCT (2024+)."""
+    is_stellantis = any(
+        b in model_norm for b in ("peugeot", "citroen", "opel", "ds ", "ds3", "ds4", "ds7", "jeep", "fiat")
+    )
+    if not is_stellantis:
+        return False
+    has_hybrid_marker = (
+        "hybrid" in combined_text
+        or "hibrid" in fuel_norm
+        or "mhev" in combined_text
+        or "48v" in combined_text
+        or bool(re.search(r"\be-?dc[st]6?\b", combined_text))
+    )
+    if not has_hybrid_marker:
+        return False
+    has_edcs = bool(re.search(r"\be-?dc[st]6?\b", combined_text))
+    is_old_puretech_at = "puretech" in combined_text and bool(re.search(r"\beat[68]\b", combined_text))
+    if is_old_puretech_at:
+        return False
+    return (year or 2024) >= 2024 or has_edcs
+
+
+def check_mechanical_reliability(raw: RawListing) -> str | None:
+    """Auditoria mecanica previa: rechaza de raiz motores/cajas con fallos cronicos graves."""
+    model_norm = _norm(f"{raw.make} {raw.model} {raw.title}")
+    fuel_norm = _norm(raw.fuel)
+    combined_text = _norm(f"{raw.make} {raw.model} {raw.version} {raw.title} {raw.description}")
+    yr = raw.year
+
+    # 1. Stellantis / PSA 1.2 PureTech (correa de distribucion banada en aceite)
+    is_gen3_chain = _is_stellantis_hybrid_48v(model_norm, fuel_norm, combined_text, yr)
+    if not is_gen3_chain:
+        if "puretech" in combined_text or "pure tech" in combined_text:
+            return "Descartado por fiabilidad: familia motor 1.2 PureTech (correa de distribución bañada en aceite con desgaste prematuro)."
+
+        is_psa_brand = any(b in model_norm for b in ("peugeot", "citroen")) or bool(
+            re.search(r"\bds\s*[347]\b|\bds\s+", model_norm)
+        )
+        non_petrol_marker = any(
+            k in combined_text for k in ("diesel", "hdi", "hybrid", "hibrid", "electric", "phev", "enchufable")
+        )
+        is_petrol_or_unknown = fuel_norm == "gasolina" or (not fuel_norm and not non_petrol_marker)
+        if is_psa_brand and is_petrol_or_unknown:
+            has_12 = bool(re.search(r"\b1\.2\b|\b1199\b", combined_text))
+            has_psa_12_model = bool(
+                re.search(
+                    r"\b(?:208|2008|308|3008|c3|c4|cactus|aircross|ds3|ds4|rifter|berlingo)\b",
+                    model_norm,
+                )
+            )
+            explicit_other_disp = bool(re.search(r"\b(?:1\.4|1\.6|2\.0)\b", combined_text))
+            if has_12 or (has_psa_12_model and (yr or 2018) >= 2014 and not explicit_other_disp):
+                return "Descartado por fiabilidad: familia motor PSA 1.2 PureTech (correa de distribución bañada en aceite)."
+
+        is_opel_petrol = "opel" in model_norm and (
+            fuel_norm == "gasolina"
+            or (
+                not fuel_norm
+                and not any(k in combined_text for k in ("diesel", "cdti", "hybrid", "hibrid", "electric", "e-dct", "edct", "glp"))
+            )
+        )
+        if is_opel_petrol:
+            has_opel_12 = bool(re.search(r"\b1\.2\s*t?\b|\b74\s*kw\b|\b96\s*kw\b", combined_text))
+            has_psa_opel_suv = bool(
+                re.search(r"\b(?:crossland|mokka|grandland)\b", model_norm)
+                and (yr or 2020) >= 2018
+                and not re.search(r"\b(?:1\.4|1\.5|1\.6)\b", combined_text)
+            )
+            has_corsa_f = "corsa" in model_norm and (yr or 2020) >= 2020 and not re.search(r"\b1\.4\b", combined_text)
+            if has_opel_12 or has_psa_opel_suv or has_corsa_f:
+                return "Descartado por fiabilidad: motor Opel/PSA 1.2T PureTech (correa de distribución bañada en aceite)."
+
+    # 2. Ford PowerShift, EcoBlue y EcoBoost <2020
+    if re.search(r"\b(?:powershift|dps6)\b", combined_text):
+        return "Descartado por fiabilidad: caja automática Ford PowerShift (alto índice de averías de embrague y módulo TCM)."
+    if "ford" in model_norm and "ecoblue" in combined_text:
+        return "Descartado por fiabilidad: motor Ford EcoBlue (correa de distribución bañada en aceite)."
+    if "ford" in model_norm and "ecoboost" in combined_text and (yr or 2019) < 2020:
+        return "Descartado por fiabilidad: motor Ford EcoBoost anterior a 2020 (correa de distribución bañada en aceite)."
+
+    # 3. Stellantis 1.5 BlueHDi (2018-2022)
+    if re.search(r"\b(?:1\.5\s*(?:blue-?hdi|hdi)|blue-?hdi\s*130)\b", combined_text) and (yr or 2020) <= 2022:
+        return "Descartado por fiabilidad: motor 1.5 BlueHDi (2018–2022, riesgo de rotura de cadena de levas de 7 mm y depósito AdBlue)."
+
+    # 4. Renault / Nissan / Dacia 1.2 TCe (2012-2018)
+    is_12_tce_explicit = bool(re.search(r"\b1\.2\s*tce\b", combined_text)) and (yr or 2016) <= 2018
+    is_renault_tce_old_hp = (
+        any(b in model_norm for b in ("renault", "dacia", "nissan"))
+        and "tce" in combined_text
+        and bool(re.search(r"\b(?:115|120|130)\b", combined_text))
+        and (yr or 2016) <= 2018
+        and not bool(re.search(r"\b1\.3\b", combined_text))
+    )
+    if is_12_tce_explicit or is_renault_tce_old_hp:
+        return "Descartado por fiabilidad: motor 1.2 TCe (2012–2018, consumo excesivo de aceite y fallos de cadena)."
+
+    # 5. Cajas manuales pilotadas / robotizadas monomembrana
+    if re.search(
+        r"\b(?:cmp|etg5?|etg6|easytronic|easy[\-\s]?r|dualogic|sensodrive|senso\s+drive|mmt|asg|selespeed|quickshift|2-tronic|bmp6)\b",
+        combined_text,
+    ):
+        return "Descartado por fiabilidad/confort: cambio manual pilotado robotizado (brusco en cuestas de Setenil/Ronda y averías de actuador)."
+    if ("cactus" in model_norm and fuel_norm == "diesel" and (yr or 2016) <= 2018) or (
+        "dacia" in model_norm and re.search(r"\b(?:0\.9|tce\s*90)\b", combined_text) and (yr or 2018) <= 2020
+    ):
+        return "Descartado por fiabilidad/confort: versión comercializada únicamente con cambio robotizado (ETG6 / Easy-R)."
+
+    # 6. Nissan CVT Jatco / Xtronic (<=2019)
+    is_nissan_petrol_cvt = "nissan" in model_norm and (yr or 2018) <= 2019 and (
+        bool(re.search(r"\b(?:cvt|xtronic)\b", combined_text))
+        or (bool(re.search(r"\b(?:juke|micra|qashqai|pulsar|note)\b", model_norm)) and fuel_norm == "gasolina")
+    )
+    if is_nissan_petrol_cvt:
+        return "Descartado por fiabilidad: cambio CVT Jatco/Xtronic anterior a 2020 (alta tasa de averías costosas)."
+
+    # 7. Prince 1.6 THP / 1.6 VTi (EP6 <=2016) y DSG seco temprano (<=2015)
+    if re.search(r"\b1\.6\s*(?:thp|vti)\b", combined_text) and (yr or 2015) <= 2016:
+        return "Descartado por fiabilidad: motor 1.6 THP/VTi (EP6 ≤2016, fallos de cadena de distribución y consumo de aceite)."
+    if any(b in model_norm for b in ("volkswagen", "vw ", "seat", "skoda", "audi")) and re.search(
+        r"\b(?:dsg|s-?tronic)\b", combined_text
+    ) and (yr or 2015) <= 2015:
+        return "Descartado por fiabilidad: caja DSG seca de primera generación (≤2015, fallos de mecatrónica)."
+
+    return None
+
+
 def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     """Evalua un anuncio. Retorna None si incumple filtros duros."""
     effective_price = raw.effective_price or raw.price_cash or raw.price_listed or raw.price_financed
     if effective_price is None or effective_price > settings.exception_max_price_eur:
         return None
+    desc_norm = _norm(raw.description)
+    if raw.year and raw.km == raw.year:
+        m_real_km = re.search(r"\b(\d{1,3}(?:[.\s]\d{3})+|\d{5,6})\s*kms?\b", desc_norm)
+        if m_real_km:
+            parsed_real_km = int(re.sub(r"[^\d]", "", m_real_km.group(1)))
+            if parsed_real_km >= 1000:
+                raw.km = parsed_real_km
     if raw.km is not None and 50 <= raw.km <= 999 and raw.year is not None and raw.year <= 2024:
         # En Wallapop/AutoScout muchos particulares ponen "140 km" en vez de "140.000 km"
         raw.km = raw.km * 1000
@@ -128,7 +265,6 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         return None
     if raw.year is not None and raw.year < settings.min_year:
         return None
-    desc_norm = _norm(raw.description)
     for m_km in re.finditer(r"\b(\d{2,3})[.\s](\d{3})\s*kms?\b", desc_norm):
         real_km = int(f"{m_km.group(1)}{m_km.group(2)}")
         if settings.exception_max_km < real_km < 900000:
@@ -137,6 +273,8 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         if int(m_yr.group(1)) < settings.min_year:
             return None
     if _is_manual_rejected(raw) or _is_damaged(raw) or _is_microcar_or_hook(raw, effective_price):
+        return None
+    if check_mechanical_reliability(raw) is not None:
         return None
     if is_fewer_than_5_seats(raw.title, raw.make, raw.model, raw.description):
         return None
@@ -320,64 +458,33 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
     # 5. FIABILIDAD Y CAJA AUTOMATICA (0 - 12 pts)
     rel_score = 7
     has_critical_reliability_warning = False
+    is_stellantis_hybrid_48v = _is_stellantis_hybrid_48v(model_norm, _norm(raw.fuel), combined_text, raw.year)
 
-    if is_toyota_hybrid or any(b in model_norm for b in ("toyota", "lexus", "honda", "suzuki", "mazda")):
+    if is_toyota_hybrid or any(b in model_norm for b in ("toyota", "lexus")):
+        rel_score += 5
+        pros.append("🛡️ Fiabilidad verificada: Híbrido / mecánica Toyota-Lexus")
+    elif any(b in model_norm for b in ("honda", "suzuki", "mazda")):
         rel_score += 4
-        pros.append("Mecánica de alta fiabilidad")
-    elif any(b in model_norm for b in ("kia", "hyundai", "dacia", "renault", "volkswagen", "seat", "skoda")):
-        if "e-tech" in combined_text or "hibrid" in _norm(raw.fuel) or "dsg" in combined_text:
-            rel_score += 2
-
-    is_stellantis_hybrid_48v = (
-        any(b in model_norm for b in ("peugeot", "citroen", "opel", "ds ", "jeep", "fiat"))
-        and ("hybrid" in combined_text or "hibrid" in _norm(raw.fuel) or "edcs" in combined_text or "mhev" in combined_text)
-        and ((raw.year or 2024) >= 2024 or "edcs" in combined_text)
-    )
-
-    if is_stellantis_hybrid_48v:
-        rel_score += 1
-        pros.append("Cadena de distribución (Gen 3 Hybrid eDCS6)")
-    elif "puretech" in combined_text or (
-        any(b in model_norm for b in ("peugeot", "citroen", "opel", "ds "))
-        and re.search(r"\b1\.2\b", combined_text)
-        and "gasolina" in _norm(raw.fuel or combined_text)
+        pros.append("🛡️ Fiabilidad verificada: Mecánica japonesa")
+    elif any(b in model_norm for b in ("kia", "hyundai")):
+        rel_score += 3 if ("hibrid" in _norm(raw.fuel) or "hybrid" in combined_text or "dct" in combined_text) else 2
+        pros.append("🛡️ Fiabilidad verificada: Hyundai / Kia")
+    elif is_stellantis_hybrid_48v:
+        rel_score += 2
+        pros.append("🛡️ Fiabilidad verificada: Cadena de distribución Gen 3 (eDCS6 / eDCT)")
+    elif ("opel" in model_norm and re.search(r"\b1\.4\b", combined_text)) or re.search(
+        r"\b(?:1\.3\s*tce|1\.5\s*dci)\b", combined_text
     ):
-        rel_score -= 5
-        has_critical_reliability_warning = True
-        warnings.append("⚠️ Motor 1.2 PureTech (revisar historial de correa húmeda)")
-
-    if "ecoblue" in combined_text and "ford" in model_norm:
-        rel_score -= 3
-        warnings.append("⚠️ Motor Ford EcoBlue: revisar correa de distribución húmeda")
-
-    if "powershift" in combined_text or (
-        "ford" in model_norm and "ecoboost" in combined_text and (raw.year or 2019) < 2020
-    ):
-        rel_score -= 4
-        has_critical_reliability_warning = True
-        warnings.append("⚠️ Revisar caja PowerShift / mantenimiento EcoBoost")
-
-    if any(g in combined_text for g in ("cmp", "etg", "easytronic", "dualogic", "sensodrive", "senso drive")):
-        rel_score -= 4
-        has_critical_reliability_warning = True
-        warnings.append("⚠️ Cambio manual pilotado (menos suave en cuestas)")
-
-    if re.search(r"\b1\.5\s*blue-?hdi\b", combined_text) and (raw.year or 2020) <= 2022:
-        rel_score -= 3
-        warnings.append("⚠️ Motor 1.5 BlueHDi (2018–2022): confirmar cambio/campaña a cadena de levas reforzada de 8 mm")
-
-    if re.search(r"\b1\.2\s*tce\b", combined_text) and (raw.year or 2016) <= 2018:
-        rel_score -= 4
-        has_critical_reliability_warning = True
-        warnings.append("⚠️ Motor 1.2 TCe (2012–2018): riesgo conocido de consumo de aceite/cadena")
-
-    if "nissan" in model_norm and ("cvt" in combined_text or "xtronic" in combined_text) and (raw.year or 2018) <= 2019:
-        rel_score -= 2
-        warnings.append("⚠️ Cambio CVT Jatco/Xtronic: exigir mantenimiento de aceite de caja cada 60.000 km")
-
-    if ("opel" in model_norm and re.search(r"\b1\.4\b", combined_text)) or re.search(r"\b1\.3\s*tce\b", combined_text):
-        rel_score += 1
-        pros.append("Mecánica probada y fiable en este rango de precio")
+        rel_score += 2
+        pros.append("🛡️ Fiabilidad verificada: Mecánica probada (Opel 1.4 / 1.3 TCe / 1.5 dCi)")
+    elif any(b in model_norm for b in ("volkswagen", "seat", "skoda", "audi")) and (raw.year or 2016) >= 2016:
+        rel_score += 2
+        pros.append("🛡️ Fiabilidad verificada: Grupo VAG (2016+)")
+    elif any(b in model_norm for b in ("dacia", "renault")) and ("e-tech" in combined_text or "hibrid" in _norm(raw.fuel)):
+        rel_score += 2
+        pros.append("🛡️ Fiabilidad verificada: Renault / Dacia E-Tech")
+    else:
+        pros.append("🛡️ Auditoría mecánica superada")
 
     if is_mg3_hybrid:
         rel_score -= 2
