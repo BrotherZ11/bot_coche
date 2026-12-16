@@ -36,10 +36,15 @@
       </button>
     </section>
 
+    <section id="reliability-banner" class="reliability-banner">
+      <span>🛡️ <strong>Auditoría mecánica activa:</strong> descartados automáticamente <b>1.2 PureTech</b> (correa húmeda), <b>Ford EcoBoost &lt;2020 / EcoBlue / PowerShift</b>, <b>1.5 BlueHDi &le;2022</b>, <b>Renault 1.2 TCe</b>, <b>cambios pilotados</b> (ETG/CMP/Easy-R), <b>Nissan CVT &le;2019</b>, <b>1.6 THP/VTi</b> y <b>DSG seco &le;2015</b>.</span>
+      <span class="muted-sm">✅ <strong>Limpieza automática:</strong> se verifican las URLs activas y se purgan anuncios vendidos, retirados o de vehículos con robo/embargo/avería.</span>
+    </section>
+
     <section id="budget10-guide" class="budget-guide hidden">
-      <strong>🔎 Guía sección &le; 10.000 € (mismos requisitos: automático, 5 plazas, &lt;100.000 km, cámara/pantalla):</strong>
-      <span>✅ <b>Recomendados</b>: Toyota Yaris / Auris Hybrid, Honda Jazz, Suzuki Swift, Opel Corsa 1.4 Auto, Mazda 2/3, Hyundai/Kia, Renault 1.3 TCe EDC.</span>
-      <span>⚠️ <b>Alertas automáticas activadas</b>: Stellantis 1.5 BlueHDi 2018–22 (cadena 7mm→8mm), 1.2 PureTech, Renault 1.2 TCe, Ford PowerShift y cambios pilotados ETG/CMP. (Excepciones destacadas hasta 11.200 € si puntuación &ge; 76).</span>
+      <strong>🔎 Guía sección &le; 10.000 € (automático, 5 plazas, &lt;100.000 km, cámara/pantalla — sin motores de alto riesgo):</strong>
+      <span>✅ <b>Recomendados Setenil / Ronda–Málaga</b>: Toyota Yaris / Auris Hybrid, Honda Jazz, Suzuki Swift, Mazda 2/3, Hyundai i20/i30/Ioniq, Kia Rio/Ceed/Niro, Seat/Skoda/VW (2016+), Opel Corsa 1.4 Auto (2015–19), Renault 1.3 TCe / 1.5 dCi EDC.</span>
+      <span>⭐ <b>Excepciones</b>: solo destacan hasta 11.200 € unidades limpias con puntuación &ge; 76/100 y sin alertas críticas.</span>
     </section>
 
     <section class="stats-grid">
@@ -48,42 +53,44 @@
       <div class="stat-card"><div class="stat-label">Precio Medio Contado</div><div class="stat-value" id="kpi-avg-price">-</div></div>
       <div class="stat-card"><div class="stat-label">Km Medios</div><div class="stat-value" id="kpi-avg-km">-</div></div>
       <div class="stat-card"><div class="stat-label">En Andalucía</div><div class="stat-value" id="kpi-and">-</div></div>
-      <div class="stat-card"><div class="stat-label">Equipo Confirmado</div><div class="stat-value" id="kpi-eq">-</div></div>
+      <div class="stat-card" title="Coches mostrados con puntuación de fiabilidad ≥ 9/12"><div class="stat-label">Alta Fiabilidad (&ge;9/12)</div><div class="stat-value" id="kpi-eq">-</div></div>
     </section>
 
     <div class="sources-bar" id="sources-bar"></div>
 
-    <section class="watchlist-panel">
-      <div class="watchlist-bar">
-        <span>➕ <strong>Analizar y añadir coche por enlace:</strong></span>
-        <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier anuncio (AutoScout24, Wallapop, Coches.com, concesionario...)"/>
-        <button id="btn-w-add" class="btn btn-primary" onclick="addWatchlistUrl()">🔍 Analizar y añadir</button>
-        <button id="btn-w-manual-toggle" class="btn" type="button" onclick="toggleManualWatchlist()">⚙️ Datos manuales</button>
-        <span id="w-msg" class="muted-sm"></span>
+    <details class="watchlist-panel">
+      <summary class="watchlist-summary">➕ Analizar y añadir coche por enlace (comprueba PureTech, averías y precio real)</summary>
+      <div class="watchlist-body">
+        <div class="watchlist-bar">
+          <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier anuncio (AutoScout24, Wallapop, Coches.com, concesionario...)"/>
+          <button id="btn-w-add" class="btn btn-primary" onclick="addWatchlistUrl()">🔍 Analizar y añadir</button>
+          <button id="btn-w-manual-toggle" class="btn" type="button" onclick="toggleManualWatchlist()">⚙️ Datos manuales</button>
+          <span id="w-msg" class="muted-sm"></span>
+        </div>
+        <div id="w-manual-box" class="watchlist-manual-grid hidden">
+          <input id="w-title" class="input" type="text" placeholder="Título / Modelo (ej. Toyota Yaris 120H Active)"/>
+          <input id="w-price" class="input" type="text" inputmode="numeric" placeholder="Precio contado € (ej. 14900)"/>
+          <input id="w-km" class="input" type="number" min="0" step="500" placeholder="Kilómetros"/>
+          <input id="w-year" class="input" type="number" min="2014" max="2026" placeholder="Año (ej. 2022)"/>
+          <input id="w-prov" class="input" type="text" placeholder="Provincia (ej. Málaga)"/>
+          <select id="w-fuel" class="select">
+            <option value="">Combustible (auto)</option>
+            <option value="Híbrido">Híbrido</option>
+            <option value="Gasolina">Gasolina</option>
+            <option value="Diésel">Diésel</option>
+            <option value="Híbrido Enchufable">Híbrido Enchufable</option>
+            <option value="GLP">GLP</option>
+            <option value="Eléctrico">Eléctrico</option>
+          </select>
+          <label class="check"><input type="checkbox" id="w-cam"/> 📷 Cámara</label>
+          <label class="check"><input type="checkbox" id="w-scr"/> 📱 Pantalla</label>
+        </div>
+        <div id="w-result" class="analysis-result-card hidden"></div>
+        <div class="muted-sm" style="margin-top:6px;">
+          💡 También puedes enviar cualquier enlace directamente a tu <strong>bot de Telegram</strong> o completarlo arriba si la web bloquea bots.
+        </div>
       </div>
-      <div id="w-manual-box" class="watchlist-manual-grid hidden">
-        <input id="w-title" class="input" type="text" placeholder="Título / Modelo (ej. Toyota Yaris 120H Active)"/>
-        <input id="w-price" class="input" type="text" inputmode="numeric" placeholder="Precio contado € (ej. 14900)"/>
-        <input id="w-km" class="input" type="number" min="0" step="500" placeholder="Kilómetros"/>
-        <input id="w-year" class="input" type="number" min="2014" max="2026" placeholder="Año (ej. 2022)"/>
-        <input id="w-prov" class="input" type="text" placeholder="Provincia (ej. Málaga)"/>
-        <select id="w-fuel" class="select">
-          <option value="">Combustible (auto)</option>
-          <option value="Híbrido">Híbrido</option>
-          <option value="Gasolina">Gasolina</option>
-          <option value="Diésel">Diésel</option>
-          <option value="Híbrido Enchufable">Híbrido Enchufable</option>
-          <option value="GLP">GLP</option>
-          <option value="Eléctrico">Eléctrico</option>
-        </select>
-        <label class="check"><input type="checkbox" id="w-cam"/> 📷 Cámara</label>
-        <label class="check"><input type="checkbox" id="w-scr"/> 📱 Pantalla</label>
-      </div>
-      <div id="w-result" class="analysis-result-card hidden"></div>
-      <div class="muted-sm" style="margin-top:6px;">
-        💡 También puedes enviar cualquier enlace directamente a tu <strong>bot de Telegram</strong> o completarlo arriba si la web bloquea bots.
-      </div>
-    </section>
+    </details>
 
     <section class="tabs-bar">
       <div class="tabs" id="tabs">
@@ -169,6 +176,7 @@
         <label class="check"><input type="checkbox" id="f-scr"/> 📱 Con pantalla / CarPlay</label>
         <label class="check"><input type="checkbox" id="f-eco"/> 🌿 Solo ECO / 0</label>
         <label class="check"><input type="checkbox" id="f-safe"/> 🛡️ Sin alertas críticas</label>
+        <label class="check"><input type="checkbox" id="f-highrel"/> 🏆 Alta fiabilidad (&ge;9/12)</label>
       </div>
     </section>
 

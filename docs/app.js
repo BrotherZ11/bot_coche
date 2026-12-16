@@ -3,6 +3,7 @@
 const MODE = document.body.dataset.mode || "static";
 const DATA_URL = document.body.dataset.url || "./data.json";
 const LOCAL_PREFS_KEY = "bot_coche_user_prefs_v1";
+const BUDGET_PREF_KEY = "bot_coche_budget_v1";
 
 const ANDALUSIA = new Set([
   "malaga", "málaga", "cadiz", "cádiz", "sevilla", "cordoba", "córdoba",
@@ -28,8 +29,25 @@ const itemExcWorthy = it => (activeBudget === "10k" ? !!it.exception_worthy_10k 
 const itemExcReason = it => (activeBudget === "10k" ? (it.exception_reason_10k || "") : (it.exception_reason || ""));
 const sliderMaxPrice = () => (activeBudget === "10k" ? 11500 : 17000);
 
-function setBudgetMode(mode) {
+function getInitialBudget() {
+  const h = String(window.location.hash || "").toLowerCase();
+  if (h === "#10k") return "10k";
+  if (h === "#15k") return "15k";
+  try {
+    const saved = localStorage.getItem(BUDGET_PREF_KEY);
+    if (saved === "10k" || saved === "15k") return saved;
+  } catch (_) {}
+  return "15k";
+}
+
+function setBudgetMode(mode, skipReload) {
   activeBudget = mode === "10k" ? "10k" : "15k";
+  try {
+    localStorage.setItem(BUDGET_PREF_KEY, activeBudget);
+    if (window.location.hash !== `#${activeBudget}`) {
+      history.replaceState(null, "", `#${activeBudget}`);
+    }
+  } catch (_) {}
   document.getElementById("btn-budget-15k")?.classList.toggle("active", activeBudget === "15k");
   document.getElementById("btn-budget-10k")?.classList.toggle("active", activeBudget === "10k");
   document.getElementById("budget10-guide")?.classList.toggle("hidden", activeBudget !== "10k");
@@ -52,8 +70,10 @@ function setBudgetMode(mode) {
     rp.max = String(mx);
     rp.value = String(mx);
   }
-  populateDynamicSelects();
-  applyFiltersAndRender();
+  if (!skipReload) {
+    populateDynamicSelects();
+    applyFiltersAndRender();
+  }
 }
 
 const fmtEur = v => (v == null ? "N/D" : Number(v).toLocaleString("es-ES") + " €");
@@ -283,6 +303,7 @@ function applyFiltersAndRender() {
   const scrOnly = document.getElementById("f-scr").checked;
   const ecoOnly = document.getElementById("f-eco").checked;
   const safeOnly = document.getElementById("f-safe").checked;
+  const highRelOnly = !!document.getElementById("f-highrel")?.checked;
   const sortMode = document.getElementById("f-sort").value;
 
   filteredItems = allItems.filter(item => {
@@ -324,6 +345,7 @@ function applyFiltersAndRender() {
     if (scrOnly && !item.has_screen) return false;
     if (ecoOnly && !["ECO", "0"].includes(item.dgt_label)) return false;
     if (safeOnly && item._critical) return false;
+    if (highRelOnly && (item.score_breakdown?.fiabilidad || 0) < 9) return false;
 
     if (q) {
       const hay = `${item.title} ${item.make} ${item.model} ${item.version} ${item.city} ${item.province} ${item.seller_name} ${item.description}`.toLowerCase();
@@ -370,7 +392,7 @@ function renderKpis() {
   document.getElementById("kpi-avg-price").textContent = fmtEur(avgP);
   document.getElementById("kpi-avg-km").textContent = fmtKm(avgKm);
   document.getElementById("kpi-and").textContent = String(filteredItems.filter(i => i._andalucia).length);
-  document.getElementById("kpi-eq").textContent = String(filteredItems.filter(i => i.has_camera || i.has_screen).length);
+  document.getElementById("kpi-eq").textContent = String(filteredItems.filter(i => (i.score_breakdown?.fiabilidad || 0) >= 9).length);
 }
 
 function renderCharts() {
@@ -488,9 +510,12 @@ function renderCardsView(root) {
     const excBadge = isExc ? `<span class="badge badge-amber">⭐ Excepción (${esc(excReason)})</span>` : "";
     const dropBadge = c.price_drop_eur > 0 ? `<span class="badge badge-green">📉 Baja -${fmtEur(c.price_drop_eur)}</span>` : "";
     const dgtBadge = c.dgt_label ? `<span class="badge">🏷 Etiqueta ${esc(c.dgt_label)}</span>` : "";
+    const bd = c.score_breakdown || {};
+    const relVal = bd.fiabilidad ?? 0;
+    const relBadge = `<span class="badge ${relVal >= 9 ? 'badge-shield' : ''}">🛡️ Fiabilidad ${relVal}/12</span>`;
+    const freshBadge = c.last_seen_at ? `<span class="badge fresh-pill">🕒 Verificado ${esc(relativeTime(c.last_seen_at))}</span>` : "";
     const alts = (c.alt_urls || []).map(a => `<a class="badge" href="${esc(a.url)}" target="_blank" rel="noopener">También en ${esc(a.source)}</a>`).join("");
 
-    const bd = c.score_breakdown || {};
     const bdItems = [
       ["Valor", bd.valor ?? 0, 25],
       ["Km", bd.kilometraje ?? 0, 18],
@@ -528,7 +553,7 @@ function renderCardsView(root) {
           </div>
           <div class="badges">
             <span class="badge ${eqCls}">📷 ${esc(eqText)}</span>
-            ${newBadge}${dgtBadge}${excBadge}${dropBadge}${alts}
+            ${relBadge}${freshBadge}${newBadge}${dgtBadge}${excBadge}${dropBadge}${alts}
           </div>
           <div class="breakdown-bars">${bdItems}</div>
           ${prosHtml}${warnsHtml}
@@ -952,8 +977,9 @@ function resetFilters() {
   ["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller"].forEach(id => {
     document.getElementById(id).value = "";
   });
-  ["f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
-    document.getElementById(id).checked = false;
+  ["f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe", "f-highrel"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.checked = false;
   });
   document.getElementById("f-sort").value = "score";
   renderHeaderAndSources();
@@ -1000,8 +1026,9 @@ document.querySelectorAll("#tabs .tab").forEach(btn => {
 });
 
 ["f-make", "f-fuel", "f-dgt", "f-province", "f-source", "f-seller", "f-sort",
- "f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe"].forEach(id => {
-  document.getElementById(id).addEventListener("change", () => {
+ "f-peninsula", "f-cash", "f-cam", "f-scr", "f-eco", "f-safe", "f-highrel"].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", () => {
     if (id === "f-source") renderHeaderAndSources();
     applyFiltersAndRender();
   });
@@ -1012,6 +1039,7 @@ document.getElementById("f-q").addEventListener("input", () => {
   window._qTimer = setTimeout(applyFiltersAndRender, 150);
 });
 
+setBudgetMode(getInitialBudget(), true);
 setViewMode("cards");
 loadAllData();
 setInterval(loadAllData, MODE === "local" ? 45000 : 300000);
