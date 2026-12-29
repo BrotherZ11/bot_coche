@@ -227,6 +227,16 @@ def check_mechanical_reliability(raw: RawListing) -> str | None:
     ):
         return "Descartado por fiabilidad/confort: versión comercializada únicamente con cambio robotizado (ETG6 / Easy-R)."
 
+    # Fiat 500/500L/Panda/Punto automaticos = Dualogic; PSA pequenos 1.6 HDi hasta 2014 = ETG6/EGC
+    if re.search(r"\bfiat\s+(?:500l?|panda|punto)\b", model_norm) and "electric" not in fuel_norm:
+        return "Descartado por fiabilidad/confort: automático Fiat Dualogic (cambio manual robotizado)."
+    if (
+        re.search(r"\b(?:peugeot\s+(?:208|2008)|citroen\s+(?:c3|c4)|ds\s*3)\b", model_norm)
+        and fuel_norm == "diesel"
+        and (yr or 2016) <= 2014
+    ):
+        return "Descartado por fiabilidad/confort: PSA diésel pequeño hasta 2014, solo con cambio pilotado (ETG6/EGC)."
+
     # 6. Nissan CVT Jatco / Xtronic (<=2019)
     is_nissan_petrol_cvt = "nissan" in model_norm and (yr or 2018) <= 2019 and (
         bool(re.search(r"\b(?:cvt|xtronic)\b", combined_text))

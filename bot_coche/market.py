@@ -116,10 +116,11 @@ class Market:
             return found
         # Modelos poco frecuentes: referencia orientativa con anos, km o combustible menos parecidos
         make, model, fuel = me["key"]
-        wide = self._estimate(me, exact, 6, 110, 3)
+        wide = self._estimate(me, exact, 6, 110, MIN_COMPARABLES)
         if not wide and fuel not in ("ev", "phev"):
             wide = self._estimate(me, self.by_model[(make, model)], 4, 80, MIN_COMPARABLES)
-        return {**wide, "confidence": "orientativa"} if wide else None
+        # Precios muy dispares: la mediana no dice nada
+        return {**wide, "confidence": "orientativa"} if wide and wide["spread"] < 0.35 else None
 
     def _estimate(
         self, me: dict[str, Any], pool: list[dict[str, Any]], max_years: int, max_km: int, minimum: int
@@ -147,7 +148,7 @@ class Market:
         n = len(weighted)
         spread = (weighted[int(n * 0.75)][0] - weighted[int(n * 0.25)][0]) / median
         confidence = "alta" if n >= 10 and spread < 0.2 else "media" if n >= MIN_COMPARABLES_CHOLLO and spread < 0.3 else "baja"
-        return {"price": int(round(median / 50) * 50), "n": n, "confidence": confidence}
+        return {"price": int(round(median / 50) * 50), "n": n, "confidence": confidence, "spread": round(spread, 2)}
 
 
 def deal_label(row: dict[str, Any], ref: dict[str, Any] | None) -> dict[str, Any]:
@@ -160,7 +161,7 @@ def deal_label(row: dict[str, Any], ref: dict[str, Any] | None) -> dict[str, Any
     pct = round((price / ref["price"] - 1) * 100)
     if ref["confidence"] == "orientativa":
         # Con pocos parecidos solo se opina si la diferencia es clara
-        label = "sospechoso" if pct <= SOSPECHOSO_PCT - 8 else "buena" if pct <= 2 * BUENA_PCT else "justo" if pct <= 2 * CARO_PCT else "caro"
+        label = "sospechoso" if pct <= SOSPECHOSO_PCT else "buena" if pct <= 2 * BUENA_PCT else "justo" if pct <= 2 * CARO_PCT else "caro"
     elif pct <= SOSPECHOSO_PCT:
         label = "sospechoso"
     elif pct <= CHOLLO_PCT and ref["confidence"] != "baja":

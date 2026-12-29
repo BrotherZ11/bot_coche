@@ -12,7 +12,7 @@ from typing import Any
 
 from .config import Settings
 from .models import RawListing, ScoredListing
-from .scrapers.base import infer_dgt_label, is_manual_car, normalize_fuel
+from .scrapers.base import has_salvage_or_damage_text, infer_dgt_label, is_manual_car, normalize_fuel
 
 MAKE_ALIASES = {
     "vw": "volkswagen",
@@ -89,6 +89,15 @@ def compute_fingerprint(raw: RawListing) -> str:
         return f"{make_c}|{mod_c}|{year}|{km_bucket}"
     prov = re.sub(r"[^a-z0-9]", "", _strip_accents(raw.province or raw.city).lower())[:12]
     return f"{make_c}|{mod_c}|{year}|na|{prov}"
+
+
+def _is_market_sample(raw: RawListing) -> bool:
+    """Averiados, manuales y precios gancho falsearian el precio de mercado."""
+    floor = 9500 if raw.year >= 2024 else 6000 if raw.year >= 2017 else 3500
+    text = f"{raw.title} {raw.version} {raw.description}"
+    return raw.price_cash >= floor and not has_salvage_or_damage_text(text) and not is_manual_car(
+        raw.title, raw.version, raw.transmission, raw.description
+    )
 
 
 class Database:
@@ -269,7 +278,7 @@ class Database:
         rows = [
             (r.url, r.make, r.model, r.title, r.fuel, r.year, r.km, r.price_cash, now)
             for r in listings
-            if r.price_cash and r.price_cash >= 3500 and not r.price_is_financed_only and r.year and r.km
+            if r.price_cash and not r.price_is_financed_only and r.year and r.km and _is_market_sample(r)
         ]
         with self.connect() as conn:
             conn.executemany("INSERT OR REPLACE INTO market_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)

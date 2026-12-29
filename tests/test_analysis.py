@@ -243,3 +243,27 @@ def test_duplicate_ad_of_same_site_is_not_a_price_drop(tmp_path):
     row = db.get_listing_by_id(lid)
     assert row["effective_price"] == 13500 and row["alt_urls"][0]["price"] == 13000
     assert db.upsert_listing(ad("a", 13000))[2] == 500
+
+
+def test_hidden_robotized_gearboxes_are_rejected():
+    from bot_coche.scoring import check_mechanical_reliability
+
+    def car(title, year, fuel):
+        make, model = title.split()[:2]
+        return RawListing(source="a", external_id="1", url="u", title=title, make=make, model=model, year=year, fuel=fuel)
+
+    assert "Dualogic" in check_mechanical_reliability(car("Fiat 500L 1.3 Mjt Aut. 85", 2014, "Diésel"))
+    assert "ETG6" in check_mechanical_reliability(car("Peugeot 208 1.6 HDi Allure", 2014, "Diésel"))
+    assert check_mechanical_reliability(car("Fiat 500X 1.4 DCT", 2018, "Gasolina")) is None
+    assert check_mechanical_reliability(car("Peugeot 2008 BlueHDi 120 EAT6", 2017, "Diésel")) is None
+
+
+def test_market_samples_skip_damaged_and_hook_prices(tmp_path):
+    db = Database(tmp_path / "m.db")
+
+    def ad(i, price, desc=""):
+        return RawListing(source="a", external_id=str(i), url=f"https://x/{i}", title="Opel Astra", year=2018, km=70000, price_cash=price, description=desc)
+
+    db.record_market_samples([ad(1, 11000), ad(2, 3900), ad(3, 7000, "motor roto, para piezas")])
+    with db.connect() as conn:
+        assert [r["url"] for r in conn.execute("SELECT url FROM market_samples")] == ["https://x/1"]
