@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 import re
+import threading
+import time
+from urllib.parse import urlparse
 from typing import TYPE_CHECKING, Any, Callable
 import httpx
 from bs4 import BeautifulSoup
 
 from .config import Settings
+from .finance import extract_finance_offer
 from .models import RawListing
 from .scoring import score_listing
 from .scrapers.base import (
@@ -100,12 +106,113 @@ ENRICHABLE_SOURCES = {
     "mp_automocion",
     "andalucia_dealers",
     "syrsa_yamovil",
+    "hrmotor",
+    "crestanevada",
+    "autosmoliere",
+    "canalcar",
+    "renew",
 }
+
+# Portales que publican contado y financiado en datos estructurados: su precio manda sobre el texto de la ficha
+STRUCTURED_PRICE_SOURCES = {
+    "flexicar", "clicars", "ocasionplus", "autocasion", "hrmotor", "crestanevada", "autosmoliere", "renew",
+}
+
+# Anuncios cuyo texto completo ya llega en el listado (no hace falta abrir la ficha)
+FULL_TEXT_SOURCES = {"wallapop", "milanuncios"}
+
+_REVIEW_FIELDS = (
+    "price_cash", "price_financed", "effective_price", "price_is_financed_only", "transmission", "dgt_label",
+    "power_hp", "has_camera", "has_screen", "has_sensors", "equipment_status", "equipment_tags",
+)
+_FLAGS = ("[ANUNCIO_RETIRADO]", "[AVERIADO/SINIESTRO]", "[4 PLAZAS]")
+
+_HIGHLIGHTS = (
+    ("good", "Único propietario", r"\b(?:un[io]co?|1|solo un|un solo)\s+(?:propietario|dueno)\b"),
+    ("good", "Libro de mantenimiento", r"libro\s+(?:de\s+)?(?:revisiones|mantenimiento)|revisiones\s+(?:oficiales|en\s+(?:la\s+)?casa|selladas)|mantenimiento\s+al\s+dia"),
+    ("good", "Vehículo nacional", r"\b(?:vehiculo|coche)\s+nacional\b|procedencia\s*:?\s*nacional"),
+    ("good", "ITV al día", r"itv\s+(?:al\s+dia|vigente|en\s+vigor|pasada|recien|hasta)"),
+    ("good", "Permite devolverlo", r"\d+\s+dias\s+(?:de\s+prueba|para\s+devolver)|devolucion\s+(?:gratuita|garantizada)"),
+    ("warn", "Importado: pide historial de km", r"\b(?:importado|importacion|procedencia\s*:?\s*(?:alemania|belgica|francia|italia|holanda))\b"),
+    ("warn", "Procede de alquiler o renting", r"\b(?:ex[\s-]?(?:renting|alquiler|rent)|procede(?:nte)?\s+de\s+(?:renting|alquiler)|rent\s*a\s*car|procedencia\s*:?\s*(?:renting|alquiler))\b"),
+    ("warn", "Correa o cadena: pide factura", r"(?:correa|cadena)\s+(?:de\s+)?distribucion\s+(?:pendiente|por\s+hacer)"),
+    ("warn", "Más de un propietario", r"\b(?:[2-5]|dos|tres)\s+(?:propietarios|duenos)\b"),
+)
+
+
+def find_highlights(text: str) -> list[dict[str, str]]:
+    low = strip_accents(text or "").lower()
+    return [{"type": kind, "text": label} for kind, label, pat in _HIGHLIGHTS if re.search(pat, low)]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _snapshot(item: RawListing, base_price: int | None, text: str, via: str) -> dict[str, Any]:
+    flag = next((f for f in _FLAGS if f in item.description), "")
+    return {
+        "status": "rechazado" if flag or item.transmission == "Manual" else "ok",
+        "via": via,
+        "at": _now(),
+        "base": base_price,
+        "flag": flag,
+        "highlights": find_highlights(text),
+        "finance_offer": item.finance_offer,
+        "fields": {k: getattr(item, k) for k in _REVIEW_FIELDS},
+    }
+
+
+def apply_cached_reviews(listings: list[RawListing], reviews: dict[str, dict[str, Any]]) -> int:
+    """Reutiliza la revision de una ficha si el precio publicado no ha cambiado."""
+    applied = 0
+    for item in listings:
+        cached = reviews.get(item.url)
+        if not cached or cached.get("base") != (item.price_listed or item.effective_price):
+            continue
+        for key, value in (cached.get("fields") or {}).items():
+            setattr(item, key, value)
+        item.finance_offer = {**cached.get("finance_offer", {}), **item.finance_offer}
+        if cached.get("flag"):
+            item.description = f"{cached['flag']} {item.description}".strip()
+        elif item.price_cash and "contado" not in item.description.lower():
+            item.description = f"{item.description} | Precio al contado: {item.price_cash:,} €".replace(",", ".").strip(" |")
+        item.review = {**cached, "cached": True}
+        applied += 1
+    return applied
+
+
+# Fichas que no se han podido abrir en el ultimo escaneo, por motivo
+failures: Counter[str] = Counter()
 
 
 def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
+    """Abre la ficha, confirma los datos y deja constancia de la revision."""
+    base_price = item.price_listed or item.effective_price
+    page: dict[str, str] = {}
+    done = _read_detail_page(client, item, page)
+    if done:
+        text = page.get("text", "")
+        for key, value in extract_finance_offer(text).items():
+            item.finance_offer.setdefault(key, value)
+        snap = _snapshot(item, base_price, f"{item.description} {text}", "ficha")
+        # Paginas casi vacias (contenido cargado con JavaScript): no se dan por revisadas salvo dato estructurado
+        if snap["status"] == "ok" and len(text) < 500 and item.source not in STRUCTURED_PRICE_SOURCES:
+            snap["status"] = "parcial"
+        item.review = snap
+    else:
+        failures[f"{item.source}: {page.get('error', '')}"] += 1
+    return done
+
+
+def _read_detail_page(client: httpx.Client, item: RawListing, page: dict[str, str]) -> bool:
     try:
-        resp = client.get(item.url)
+        try:
+            resp = client.get(item.url)
+        except httpx.TransportError:
+            time.sleep(1.5)
+            resp = client.get(item.url)
+        page["error"] = f"HTTP {resp.status_code}"
         dead, reason = _is_listing_dead_response(item.url, resp)
         if dead:
             if "[ANUNCIO_RETIRADO]" not in item.description:
@@ -117,6 +224,7 @@ def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
         for tag in soup(["script", "style", "noscript", "header", "footer", "nav"]):
             tag.decompose()
         page_text = soup.get_text(" ", strip=True)
+        page["text"] = page_text
         if has_salvage_or_damage_text(page_text[:7000]):
             if "[AVERIADO/SINIESTRO]" not in item.description:
                 item.description = f"[AVERIADO/SINIESTRO] {item.description}".strip()
@@ -158,7 +266,10 @@ def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
             item.equipment_status = "confirmado"
 
         base_listed = item.price_listed or item.effective_price
-        cash, fin, eff, fin_only = extract_cash_and_financed_prices(page_text, base_listed)
+        if item.source in STRUCTURED_PRICE_SOURCES and item.price_cash:
+            cash, fin, eff, fin_only = item.price_cash, item.price_financed, item.price_cash, False
+        else:
+            cash, fin, eff, fin_only = extract_cash_and_financed_prices(page_text, base_listed)
         if cash is not None and not fin_only:
             item.price_cash = cash
             item.effective_price = cash
@@ -186,59 +297,45 @@ def _enrich_one(client: httpx.Client, item: RawListing) -> bool:
                 item.power_hp = hp
 
         return True
-    except Exception:
+    except Exception as exc:
+        page["error"] = type(exc).__name__
         return False
 
 
 def enrich_listings(listings: list[RawListing], settings: Settings) -> int:
-    """Visita hasta settings.enrich_top_n fichas prioritarias por score para confirmar precio contado, plazas y extras."""
-    scored_candidates: list[tuple[RawListing, bool, int]] = []
+    """Revisa las fichas pendientes mas prometedoras (hasta enrich_top_n), con pocas peticiones a la vez por web."""
+    pending: list[tuple[int, int, RawListing]] = []
     for item in listings:
-        if item.source not in ENRICHABLE_SOURCES:
+        price = item.effective_price or 0
+        if item.review or not 0 < price <= settings.exception_max_price_eur:
             continue
-        if (item.effective_price or 0) > settings.exception_max_price_eur:
-            continue
-
-        desc_low = (item.description or "").lower()
-        if "precio al contado:" in desc_low and item.price_cash is not None and item.equipment_status == "confirmado":
-            continue
-
-        needs_price = (
-            item.price_is_financed_only
-            or item.price_cash is None
-            or (item.source == "autoscout24" and "contado" not in desc_low)
-        )
-        needs_eq = item.equipment_status != "confirmado"
-        if not needs_price and not needs_eq:
-            continue
-
-        prelim = score_listing(replace(item), settings)
+        prelim = score_listing(replace(item, equipment_tags=list(item.equipment_tags)), settings)
         if prelim is None:
             continue
+        if item.source in FULL_TEXT_SOURCES:
+            if len(item.description) >= 60:
+                item.review = _snapshot(item, item.price_listed or price, f"{item.title} {item.description}", "anuncio")
+            continue
+        if item.source in ENRICHABLE_SOURCES:
+            pending.append((-max(prelim.score, prelim.score_10k or 0), price, item))
 
-        best_sc = max(prelim.score, prelim.score_10k or 0)
-        scored_candidates.append((item, needs_price, best_sc))
-
-    scored_candidates.sort(
-        key=lambda t: (
-            0 if t[1] else 1,
-            -t[2],
-            t[0].effective_price or 999999,
-        )
-    )
-    to_visit = [t[0] for t in scored_candidates[: settings.enrich_top_n]]
+    pending.sort(key=lambda t: t[:2])
+    failures.clear()
+    to_visit = [t[2] for t in pending[: settings.enrich_top_n]]
     if not to_visit:
         return 0
 
-    enriched = 0
-    limits = httpx.Limits(max_connections=10, max_keepalive_connections=6)
-    with httpx.Client(headers=DEFAULT_HEADERS, timeout=8.5, follow_redirects=True, limits=limits) as client:
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(_enrich_one, client, item) for item in to_visit]
-            for fut in as_completed(futures):
-                if fut.result():
-                    enriched += 1
-    return enriched
+    per_host: dict[str, threading.Semaphore] = defaultdict(lambda: threading.Semaphore(3))
+    gates = {item.url: per_host[urlparse(item.url).netloc] for item in to_visit}
+    limits = httpx.Limits(max_connections=20, max_keepalive_connections=12)
+    with httpx.Client(headers=DEFAULT_HEADERS, timeout=10, follow_redirects=True, limits=limits) as client:
+
+        def _visit(item: RawListing) -> bool:
+            with gates[item.url]:
+                return _enrich_one(client, item)
+
+        with ThreadPoolExecutor(max_workers=14) as pool:
+            return sum(pool.map(_visit, to_visit))
 
 
 def verify_listings_liveness(

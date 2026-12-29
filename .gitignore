@@ -9,3 +9,4 @@ data/*.db-wal
 *.log
 .venv/
 venv/
+data/perfil.json

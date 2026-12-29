@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -12,7 +14,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import Settings
 from .database import Database, utc_now_iso
-from .detail_enricher import enrich_listings, verify_listings_liveness
+from .detail_enricher import apply_cached_reviews, enrich_listings, verify_listings_liveness
+from .finance import assumptions
 from .models import RawListing
 from .notifier import TelegramNotifier, format_top10_ranking, format_url_analysis_reply, should_notify_listing
 from .scoring import score_listing
@@ -22,11 +25,14 @@ from .scrapers.autohero import fetch_autohero
 from .scrapers.autoscout24 import fetch_autoscout24
 from .scrapers.clicars import fetch_clicars
 from .scrapers.coches_com import fetch_coches_com
+from .scrapers.common import PortalBlocked
 from .scrapers.custom_watchlist import analyze_and_save_url, fetch_watchlist
+from .scrapers.dealers_es import fetch_canalcar, fetch_crestanevada, fetch_hrmotor, fetch_moliere
 from .scrapers.driveris import fetch_driveris
 from .scrapers.flexicar import fetch_flexicar
 from .scrapers.mp_automocion import fetch_mp_automocion
 from .scrapers.ocasionplus import fetch_ocasionplus
+from .scrapers.renew import fetch_renew
 from .scrapers.syrsa_yamovil import fetch_syrsa_yamovil
 from .scrapers.wallapop import fetch_wallapop
 from .scrapers.web_discovery import fetch_web_discovery
@@ -44,6 +50,11 @@ SCRAPER_REGISTRY: dict[str, Callable[[Settings], list[RawListing]]] = {
     "flexicar": fetch_flexicar,
     "driveris": fetch_driveris,
     "autohero": fetch_autohero,
+    "renew": fetch_renew,
+    "hrmotor": fetch_hrmotor,
+    "crestanevada": fetch_crestanevada,
+    "autosmoliere": fetch_moliere,
+    "canalcar": fetch_canalcar,
     "web_discovery": fetch_web_discovery,
     "watchlist": fetch_watchlist,
 }
@@ -59,6 +70,35 @@ class ScanSummary:
     enriched: int
     source_stats: dict[str, dict]
     dead_removed: int = 0
+
+
+_EXPORT_FIELDS = (
+    "id", "source", "url", "alt_urls", "title", "make", "model", "version", "year", "km", "price_cash", "price_financed",
+    "effective_price", "price_is_financed_only", "price_drop_eur", "fuel", "power_hp", "dgt_label", "city", "province",
+    "seller_type", "seller_name", "image_url", "has_camera", "has_screen", "has_sensors", "equipment_tags", "score",
+    "score_breakdown", "pros", "warnings", "is_exception", "exception_reason", "exception_worthy", "score_10k",
+    "is_exception_10k", "exception_worthy_10k", "first_seen_at", "last_seen_at", "user_status", "user_note",
+    "price_history", "finance_offer", "analysis",
+)
+
+
+def clean_price_history(history: list[dict]) -> tuple[list[dict], bool]:
+    """Quita repetidos. Si el precio va y vuelve muchas veces es ruido de anuncios duplicados, no rebajas."""
+    out = [h for i, h in enumerate(history) if not i or h["price"] != history[i - 1]["price"]]
+    noisy = len(out) - len({h["price"] for h in out}) >= 2 or len(history) > len(out) + 2
+    return ([], True) if noisy else (out[-12:], False)
+
+
+def slim_item(item: dict) -> dict:
+    """Solo lo que pinta la pagina: descripcion recortada y sin campos vacios."""
+    out = {k: item[k] for k in _EXPORT_FIELDS if item.get(k) not in (None, "", [], {})}
+    out["is_exception"] = bool(item.get("is_exception"))
+    out["price_history"], noisy = clean_price_history(item.get("price_history") or [])
+    if noisy:
+        out.pop("price_drop_eur", None)
+    if item.get("description"):
+        out["description"] = item["description"][:450]
+    return out
 
 
 def export_static_ranking(db: Database, settings: Settings) -> str:
@@ -83,10 +123,11 @@ def export_static_ranking(db: Database, settings: Settings) -> str:
         },
         "stats": stats,
         "sources": sources,
-        "items": items,
+        "assumptions": assumptions(),
+        "items": [slim_item(it) for it in items],
     }
     (settings.docs_dir / "data.json").write_text(
-        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
     )
 
     web_dir = Path(__file__).resolve().parent / "web"
@@ -116,6 +157,34 @@ def export_static_ranking(db: Database, settings: Settings) -> str:
     return str(out_path)
 
 
+BLOCKED_COOLDOWN_HOURS = 6
+
+
+def _run_source(src: str, settings: Settings) -> tuple[str, list[RawListing], dict, str, str]:
+    started = utc_now_iso()
+    items: list[RawListing] = []
+    status, error = "ok", ""
+    try:
+        items = SCRAPER_REGISTRY[src](settings)
+        if not items and src not in ("watchlist", "web_discovery"):
+            status, error = "empty", "Sin resultados: puede que la web haya cambiado"
+    except PortalBlocked as exc:
+        status, error = "blocked", str(exc)
+    except Exception as exc:
+        status, error = "error", f"{type(exc).__name__}: {exc}"
+        if "403" in error or "429" in error:
+            status = "blocked"
+    return src, items, {"status": status, "found": len(items), "new": 0, "error": error}, started, utc_now_iso()
+
+
+def _worth_notifying(row: dict, drop_delta: int, top_ids: set[int]) -> bool:
+    """Solo avisa de coches ya revisados y que merecen la pena por precio o por puesto."""
+    info = row.get("analysis") or {}
+    if not info.get("verified") or info.get("deal") in ("sospechoso", "gancho"):
+        return False
+    return drop_delta > 0 or int(row["id"]) in top_ids or info.get("deal") in ("chollo", "buena")
+
+
 def run_scan(
     settings: Settings,
     sources: list[str] | None = None,
@@ -142,21 +211,20 @@ def run_scan(
     all_raw: list[RawListing] = []
     source_stats: dict[str, dict] = {}
 
-    for src in selected_sources:
-        fn = SCRAPER_REGISTRY.get(src)
-        if not fn:
-            continue
-        started = utc_now_iso()
-        try:
-            items = fn(settings)
-            finished = utc_now_iso()
+    # Cada portal en su propio hilo; dentro de cada uno las peticiones van en serie y con pausas
+    active = [src for src in selected_sources if src in SCRAPER_REGISTRY]
+    runs: dict[str, tuple[str, str]] = {}
+    if not sources:
+        # Si un portal nos veta, se le deja en paz unas horas antes de volver a preguntar
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=BLOCKED_COOLDOWN_HOURS)).isoformat()
+        for run in db.get_latest_source_runs():
+            if run["status"] == "blocked" and run["finished_at"] >= cutoff and run["source"] in active:
+                active.remove(run["source"])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for src, items, stats, started, finished in pool.map(lambda s: _run_source(s, settings), active):
             all_raw.extend(items)
-            source_stats[src] = {"status": "ok", "found": len(items), "new": 0, "error": ""}
-        except Exception as exc:
-            finished = utc_now_iso()
-            err = f"{type(exc).__name__}: {exc}"
-            source_stats[src] = {"status": "error", "found": 0, "new": 0, "error": err}
-            db.record_source_run(src, started, finished, "error", 0, 0, err)
+            source_stats[src] = stats
+            runs[src] = (started, finished)
 
     existing_keys = {(r.source, r.external_id) for r in all_raw}
     unverified_cached = [
@@ -165,13 +233,18 @@ def run_scan(
     ]
     all_raw.extend(unverified_cached)
 
+    # Revision completa antes de recomendar: se reutilizan las de los ultimos 3 dias si el precio no cambia
+    apply_cached_reviews(all_raw, db.get_reviews())
     enriched = enrich_listings(all_raw, settings)
+    db.save_reviews(all_raw)
+    db.record_market_samples(all_raw)
 
     total_scored = 0
     new_saved = 0
     price_drops = 0
     notified = 0
-    pending_new_notify: list[tuple[dict, int]] = []
+    changed: dict[int, tuple[bool, int]] = {}
+    offers: dict[int, dict] = {}
 
     for raw in all_raw:
         scored = score_listing(raw, settings)
@@ -187,18 +260,15 @@ def run_scan(
         if drop_delta > 0:
             price_drops += 1
 
-        row = db.get_listing_by_id(listing_id)
-        if row and send_notifications and notifier.is_configured:
-            if should_notify_listing(row, settings, is_new=is_new, price_drop_delta=drop_delta):
-                pending_new_notify.append((row, drop_delta if not is_new else 0))
+        if raw.finance_offer:
+            offers[listing_id] = raw.finance_offer
+        if is_new or drop_delta > 0:
+            changed[listing_id] = (is_new, drop_delta)
 
-    # Registrar ejecuciones exitosas en source_runs
-    now_iso = utc_now_iso()
-    ok_sources = 0
+    db.set_finance_offers(offers)
     for src, st in source_stats.items():
-        if st["status"] == "ok":
-            ok_sources += 1
-            db.record_source_run(src, now_iso, now_iso, "ok", st["found"], st["new"], "")
+        db.record_source_run(src, *runs[src], st["status"], st["found"], st["new"], st["error"])
+    ok_sources = sum(st["status"] == "ok" for st in source_stats.values())
 
     seen_keys = {(r.source, r.external_id) for r in all_raw}
     if ok_sources >= 3:
@@ -209,10 +279,28 @@ def run_scan(
     liveness = verify_listings_liveness(db, settings, seen_keys=seen_keys, max_checks=150)
     db.purge_old_discarded(max_age_days=7)
 
-    top10_rows = db.get_listings(tab="ranking", budget="15k", limit=10)
+    db.analyze_all()
+
+    top10_rows = db.get_best(budget="15k", limit=10)
     rank_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_rows, 1)}
-    top10_10k_rows = db.get_listings(tab="ranking", budget="10k", limit=10)
+    top10_10k_rows = db.get_best(budget="10k", limit=10)
     rank10k_by_id = {int(r["id"]): idx for idx, r in enumerate(top10_10k_rows, 1)}
+
+    pending_new_notify: list[tuple[dict, int]] = []
+    if send_notifications and notifier.is_configured:
+        # Un coche nuevo que aun no se pudo revisar avisa mas tarde, cuando su ficha quede comprobada
+        gate = db.get_meta("review_gate_since")
+        if not gate:
+            gate = utc_now_iso()
+            db.set_meta("review_gate_since", gate)
+        top_ids = set(rank_by_id) | set(rank10k_by_id)
+        for row in db.get_listings(tab="all", limit=5000):
+            is_new, drop_delta = changed.get(int(row["id"]), (False, 0))
+            first_review = not row.get("notified_at") and row["first_seen_at"] >= gate
+            if should_notify_listing(row, settings, is_new=is_new or first_review, price_drop_delta=drop_delta) and _worth_notifying(
+                row, 0 if is_new else drop_delta, top_ids
+            ):
+                pending_new_notify.append((row, 0 if is_new else drop_delta))
 
     if send_notifications and notifier.is_configured and pending_new_notify:
         if was_empty:
@@ -226,7 +314,7 @@ def run_scan(
                     db.mark_notified(int(r["id"]), r.get("effective_price"))
         else:
             # Limitar a max 8 alertas por ciclo para no inundar el movil
-            pending_new_notify.sort(key=lambda x: int(x[0].get("score") or 0), reverse=True)
+            pending_new_notify.sort(key=lambda x: int(x[0]["analysis"].get("rank") or 0), reverse=True)
             entered_top10_ids: set[int] = set()
             entered_top10_10k_ids: set[int] = set()
             for row, drop_delta in pending_new_notify[:8]:

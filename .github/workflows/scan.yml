@@ -17,6 +17,7 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -43,6 +44,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DASHBOARD_PUBLIC_URL: https://brotherz11.github.io/bot_coche/
+          # Opcional: tu perfil en JSON para ver tu cuota en los avisos de Telegram. Nunca se publica en la web.
+          PERFIL_JSON: ${{ secrets.PERFIL_JSON }}
         run: python -m bot_coche.cli scan
 
       - name: Publicar ranking estatico actualizado (docs/)

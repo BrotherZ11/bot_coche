@@ -1,154 +1,71 @@
-"""Scraper para OcasionPlus (ordenado por precio al contado real)."""
+"""OcasionPlus: tarjetas con precio al contado, precio financiado y cuota."""
 
 from __future__ import annotations
 
-import json
 import re
-import time
-import httpx
+
 from bs4 import BeautifulSoup
 
 from ..config import Settings
 from ..models import RawListing
-from .base import (
-    DEFAULT_HEADERS,
-    detect_equipment,
-    infer_dgt_label,
-    normalize_fuel,
-    parse_hp,
-    parse_km,
-    parse_price,
-    parse_year,
-)
+from .base import normalize_province, parse_hp, parse_km, parse_year
+from .common import build_listing, crawl, to_int
 
 BASE_URL = "https://www.ocasionplus.com"
 
 
 def _parse_ocasionplus_html(html: str) -> list[RawListing]:
     soup = BeautifulSoup(html, "lxml")
-    results: list[RawListing] = []
-    seen: set[str] = set()
-
-    # Extraer objetos Product/Offer embebidos en JSON
-    for m in re.finditer(
-        r'"price"\s*:\s*(\d{4,6})\s*,[^\}]{0,300}"url"\s*:\s*"(https://www\.ocasionplus\.com/coches-segunda-mano/[^"]+)"',
-        html,
-    ):
-        cash_price = parse_price(m.group(1))
-        url = m.group(2)
-        if not cash_price or url in seen:
+    out: list[RawListing] = []
+    for card in soup.find_all("div", class_=re.compile(r"cardVehicle-module.*__card$")):
+        link = card.find("a", href=re.compile(r"^/coches-segunda-mano/.+-con-\d+km-"))
+        if not link:
             continue
-        seen.add(url)
-
-        slug = url.rsplit("/", 1)[-1]
-        km_m = re.search(r"con-(\d+)km", slug)
-        km = parse_km(km_m.group(1)) if km_m else None
-        year_m = re.search(r"-((?:19|20)\d{2})-[a-z0-9]+$", slug)
-        year = parse_year(year_m.group(1)) if year_m else parse_year(slug)
-
-        clean_title = re.sub(r"-con-\d+km.*$", "", slug).replace("-", " ").strip().title()
-        if not clean_title:
+        parts = [p.strip() for p in card.get_text("|", strip=True).split("|") if p.strip()]
+        text = "|".join(parts)
+        if "Automático" not in parts:
             continue
-
-        parts = clean_title.split()
-        make = parts[0] if parts else ""
-        model = parts[1] if len(parts) > 1 else ""
-        fuel = normalize_fuel("", clean_title)
-        hp = parse_hp(clean_title)
-        dgt = infer_dgt_label(fuel, year)
-        has_cam, has_scr, has_sen, tags = detect_equipment(clean_title)
-        ext_id = slug.rsplit("-", 1)[-1] if "-" in slug else slug
-
-        results.append(
-            RawListing(
-                source="ocasionplus",
-                external_id=ext_id,
-                url=url,
-                title=clean_title,
-                make=make,
-                model=model,
-                year=year,
-                km=km,
-                price_listed=cash_price,
-                price_cash=cash_price,
-                effective_price=cash_price,
-                price_is_financed_only=False,
-                transmission="Automático",
-                fuel=fuel,
-                power_hp=hp,
-                dgt_label=dgt,
-                city="Entrega nacional",
-                province="Nacional",
-                seller_type="compraventa",
-                seller_name="OcasionPlus",
-                has_camera=has_cam,
-                has_screen=has_scr,
-                has_sensors=has_sen,
-                equipment_status="confirmado" if (has_cam or has_scr or has_sen) else "sin_confirmar",
-                equipment_tags=tags,
-                raw_data={"slug": slug},
-            )
+        auto_i = parts.index("Automático")
+        prices = [to_int(p) for p in re.findall(r"(?:^|\|)(\d{1,3}\.\d{3})\s*\|?€", text.split("desde")[0])]
+        price_i = next((i for i, p in enumerate(parts) if re.match(r"\d{1,3}\.\d{3}", p)), 2)
+        km_m = re.search(r"([\d.]+)\s*\|?Km", text, re.I)
+        monthly = re.search(r"desde\|(\d+)\|", text)
+        name = parts[max(0, price_i - 2)]
+        version = parts[price_i - 1] if price_i >= 2 else ""
+        make, _, model = name.partition(" ")
+        slug = link["href"].rsplit("/", 1)[-1]
+        # Antes del centro pueden salir distintivos ("Unico propietario", "Libro de revisiones")
+        tail = parts[auto_i + 1:]
+        center = next((p for p in tail if " - " in p), tail[-1] if tail else "")
+        img = next((i for i in card.find_all("img") if i.get("alt") != "water-mark-car" and "http" in str(i.get("src"))), None)
+        item = build_listing(
+            source="ocasionplus",
+            external_id=slug.rsplit("-", 1)[-1],
+            url=f"{BASE_URL}{link['href']}",
+            make=make,
+            model=model,
+            version=version,
+            year=parse_year((re.search(r"-(20\d{2})-[a-z0-9]+$", slug) or [None, None])[1]),
+            km=parse_km(km_m.group(1)) if km_m else None,
+            cash=max(prices) if prices else None,
+            financed=min(prices) if len(prices) > 1 else None,
+            fuel=parts[auto_i - 1] if auto_i else "",
+            hp=parse_hp(version),
+            description=" · ".join(p for p in tail if p != center)[:300],
+            finance_offer={"monthly": to_int(monthly.group(1)) if monthly else None},
+            city=center.split(" - ")[0],
+            province=normalize_province(province=center) if center else "Nacional",
+            seller_type="compraventa",
+            seller_name="OcasionPlus",
+            image_url=str(img["src"]) if img else "",
         )
-
-    # Complementar con tarjetas HTML si existen
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if "/coches-segunda-mano/" not in href or "-con-" not in href:
-            continue
-        full_url = href if href.startswith("http") else f"{BASE_URL}{href}"
-        if full_url in seen:
-            continue
-        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-        if "€" not in txt:
-            continue
-        price = parse_price(txt)
-        if not price or price < 3500:
-            continue
-        seen.add(full_url)
-        slug = full_url.rsplit("/", 1)[-1]
-        km_m = re.search(r"con-(\d+)km", slug)
-        km = parse_km(km_m.group(1)) if km_m else parse_km(txt)
-        year = parse_year(slug) or parse_year(txt)
-        clean_title = re.sub(r"-con-\d+km.*$", "", slug).replace("-", " ").strip().title()
-        parts = clean_title.split()
-        results.append(
-            RawListing(
-                source="ocasionplus",
-                external_id=slug.rsplit("-", 1)[-1],
-                url=full_url,
-                title=clean_title,
-                make=parts[0] if parts else "",
-                model=parts[1] if len(parts) > 1 else "",
-                year=year,
-                km=km,
-                price_listed=price,
-                price_cash=price,
-                effective_price=price,
-                transmission="Automático",
-                fuel=normalize_fuel("", f"{clean_title} {txt}"),
-                dgt_label=infer_dgt_label(normalize_fuel("", clean_title), year),
-                city="Entrega nacional",
-                province="Nacional",
-                seller_type="compraventa",
-                seller_name="OcasionPlus",
-            )
-        )
-    return results
+        if item:
+            out.append(item)
+    return out
 
 
-def fetch_ocasionplus(settings: Settings, max_pages: int = 2) -> list[RawListing]:
-    results: dict[str, RawListing] = {}
-    with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        for page in range(1, max_pages + 1):
-            url = f"{BASE_URL}/coches-segunda-mano/automaticos?orderBy=price_asc&page={page}"
-            resp = client.get(url)
-            if resp.status_code != 200:
-                break
-            items = _parse_ocasionplus_html(resp.text)
-            if not items:
-                break
-            for item in items:
-                if (item.effective_price or 0) <= settings.exception_max_price_eur:
-                    results[item.external_id] = item
-            time.sleep(0.35)
-    return list(results.values())
+def fetch_ocasionplus(settings: Settings, max_pages: int = 14) -> list[RawListing]:
+    # La web devuelve 404 si se pide explicitamente page=1
+    base = f"{BASE_URL}/coches-segunda-mano/automaticos?v2&priceTo={settings.exception_max_price_eur}"
+    urls = [base] + [f"{base}&page={n}" for n in range(2, max_pages + 1)]
+    return crawl(urls, _parse_ocasionplus_html, settings.exception_max_price_eur, stop_when_empty=True)

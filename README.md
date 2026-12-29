@@ -10,6 +10,17 @@ Sistema híbrido (**PC Windows + Nube 24/7 con Telegram**) para monitorizar cont
 - **Uso real**: Tamaño ágil para **Setenil / Ronda**, solvencia en carretera **Ronda ↔ Málaga** y viajes largos, etiqueta DGT (ZBE Málaga) y alertas mecánicas (ej. `1.2 PureTech`, cambios pilotados, precios solo financiados).
 - **Regla de excepciones (`> 15.000 €` o `> 100.000 km`)**: Escanea hasta **16.800 €** y **130.000 km**, pero **solo notifica y destaca** una excepción si supera `score >= 78/100`, no tiene alertas mecánicas críticas ni trampa de precio financiado.
 
+## Cómo decide
+1. **Busca** en paralelo en AutoScout24, Coches.com, Renew, Canalcar, Clicars, OcasionPlus, Autos Molière, Autocasión, Autohero, Crestanevada, HR Motor, Flexicar, concesionarios andaluces y Wallapop (cuando lo permite).
+2. **Revisa la ficha completa** antes de recomendar: precio al contado y financiado, interés publicado, cambio, daños, plazas y equipamiento. Lo que no se ha podido abrir queda en «Sin revisar» y no genera avisos.
+3. **Calcula el precio de mercado** con anuncios del mismo modelo, ajustados por año y kilómetros, y **etiqueta**: 🔥 chollo (≤ −12 %), ✅ buena compra (≤ −5 %), 👍 precio justo, 💸 caro (> +6 %), ⚠️ demasiado barato, 🎣 solo financiado. Siempre sobre el precio **al contado**.
+4. **Compara el coste total** de pagar al contado, con un préstamo del banco o con la financiera del vendedor.
+
+Si una web veta al bot (captcha o 403) no se esquiva: aparece como «no permite bots» y se le deja descansar 6 horas. Milanuncios y Coches.net se ofrecen como enlaces para abrirlos a mano.
+
+## Tu presupuesto es privado
+El botón **Mi situación** guarda tus números en tu navegador y, en el PC, en `data/perfil.json` (ignorado por git). No se publican. Para usarlos también en el móvil, abre «Mi situación» → «Cargar archivo» con ese `perfil.json`. Si quieres ver tu cuota en los avisos de Telegram, guarda su contenido como secreto `PERFIL_JSON` en GitHub (opcional).
+
 ---
 
 ## 1. Conectar alertas a tu Telegram (2 minutos)

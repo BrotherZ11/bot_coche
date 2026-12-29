@@ -51,7 +51,7 @@ class Settings:
     price_drop_notify_eur: int = 300
 
     scan_interval_minutes: int = 30
-    enrich_top_n: int = 90
+    enrich_top_n: int = 220
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -87,7 +87,7 @@ class Settings:
             exception_min_score=_env_int("EXCEPTION_MIN_SCORE", 78),
             price_drop_notify_eur=_env_int("PRICE_DROP_NOTIFY_EUR", 300),
             scan_interval_minutes=_env_int("SCAN_INTERVAL_MINUTES", 30),
-            enrich_top_n=_env_int("ENRICH_TOP_N", 90),
+            enrich_top_n=_env_int("ENRICH_TOP_N", 220),
             telegram_bot_token=_env_str("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=_env_str("TELEGRAM_CHAT_ID", ""),
             db_path=db_path,

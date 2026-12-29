@@ -166,11 +166,11 @@ def check_mechanical_reliability(raw: RawListing) -> str | None:
             has_12 = bool(re.search(r"\b1\.2\b|\b1199\b", combined_text))
             has_psa_12_model = bool(
                 re.search(
-                    r"\b(?:208|2008|308|3008|c3|c4|cactus|aircross|ds3|ds4|rifter|berlingo)\b",
+                    r"\b(?:208|2008|308|3008|5008|508|c3|c4|cactus|aircross|ds\s*3|ds\s*4|ds\s*7|rifter|berlingo)\b",
                     model_norm,
                 )
             )
-            explicit_other_disp = bool(re.search(r"\b(?:1\.4|1\.6|2\.0)\b", combined_text))
+            explicit_other_disp = bool(re.search(r"\b(?:1\.4|1\.6|2\.0)\b", combined_text)) or (raw.power_hp or 0) >= 160
             if has_12 or (has_psa_12_model and (yr or 2018) >= 2014 and not explicit_other_disp):
                 return "Descartado por fiabilidad: familia motor PSA 1.2 PureTech (correa de distribución bañada en aceite)."
 
@@ -218,7 +218,7 @@ def check_mechanical_reliability(raw: RawListing) -> str | None:
 
     # 5. Cajas manuales pilotadas / robotizadas monomembrana
     if re.search(
-        r"\b(?:cmp|etg5?|etg6|easytronic|easy[\-\s]?r|dualogic|sensodrive|senso\s+drive|mmt|asg|selespeed|quickshift|2-tronic|bmp6)\b",
+        r"\b(?:cmp|etg5?|etg6|easytronic|mta|easy[\-\s]?r|dualogic|sensodrive|senso\s+drive|mmt|asg|selespeed|quickshift|2-tronic|bmp6)\b",
         combined_text,
     ):
         return "Descartado por fiabilidad/confort: cambio manual pilotado robotizado (brusco en cuestas de Setenil/Ronda y averías de actuador)."
@@ -244,6 +244,22 @@ def check_mechanical_reliability(raw: RawListing) -> str | None:
         return "Descartado por fiabilidad: caja DSG seca de primera generación (≤2015, fallos de mecatrónica)."
 
     return None
+
+
+def is_robotized_gearbox(raw: RawListing) -> bool:
+    """Cambio pilotado de un embrague: es automatico, pero da tirones al arrancar en cuesta."""
+    model_norm = _norm(f"{raw.make} {raw.model} {raw.title}")
+    text = _norm(f"{raw.model} {raw.version} {raw.title}")
+    year = raw.year or 2020
+    if re.search(r"\b(?:amt|ags|x-?shift|robotizado|pilotado)\b", text):
+        return True
+    if re.search(r"\bopel\s+karl\b", model_norm):
+        return True
+    if re.search(r"\b(?:picanto|i10)\b", model_norm) and year >= 2020:
+        return True
+    if "aygo" in model_norm and not re.search(r"aygo\s*x", model_norm):
+        return True
+    return bool(re.search(r"\b(?:vw|volkswagen)\s+up\b|\bcitigo\b|\bseat\s+mii\b", model_norm)) and "electric" not in _norm(raw.fuel)
 
 
 def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
@@ -352,7 +368,7 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         val_score += 2
         pros.append("💵 Sin obligación de financiar")
     elif raw.price_cash and raw.price_financed and raw.price_financed < raw.price_cash:
-        pros.append("💵 Contado confirmado (mejor con préstamo personal)")
+        pros.append("💵 Precio al contado confirmado")
 
     val_score = max(0, min(25, val_score))
 
@@ -418,6 +434,10 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         warnings.append("Etiqueta B (vigilar restricciones ZBE Málaga)")
     else:
         dgt_score = 2
+
+    if re.search(r"\b(?:gnc|tgi|g-tec|gas\s+natural)\b", combined_text):
+        dgt_score -= 3
+        warnings.append("⛽ Va con gas natural (GNC): mira si tienes gasinera cerca; los depósitos pasan inspección")
 
     is_mg3_hybrid = ("mg3" in model_norm or "mg 3" in model_norm) and (
         "hybrid" in combined_text or "hibrid" in _norm(raw.fuel)
@@ -493,6 +513,10 @@ def score_listing(raw: RawListing, settings: Settings) -> ScoredListing | None:
         if (raw.year or 2025) <= 2025:
             has_critical_reliability_warning = True
             warnings.append("⚠️ Euro NCAP 2025: exigir comprobante de campaña gratuita de refuerzo del asiento (unidades previas a 08/2025)")
+
+    if is_robotized_gearbox(raw):
+        rel_score = min(rel_score, 9) - 6
+        warnings.insert(0, "⚙️ Cambio robotizado (AMT): da tirones en cuesta; pruébalo antes de decidir")
 
     rel_score = max(0, min(12, rel_score))
 

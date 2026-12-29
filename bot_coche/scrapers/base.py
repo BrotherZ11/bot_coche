@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import re
 import unicodedata
 from typing import Iterable
@@ -232,7 +233,7 @@ def parse_year(value: object) -> int | None:
     if value is None:
         return None
     if isinstance(value, int):
-        return value if 1995 <= value <= 2026 else None
+        return value if 1995 <= value <= date.today().year + 1 else None
 
     cleaned = strip_accents(str(value)).lower()
     cleaned = re.sub(r"\b(?:peugeot\s+|e-)2008\b", " ", cleaned)
@@ -252,7 +253,7 @@ def parse_year(value: object) -> int | None:
     ):
         for m in re.finditer(pat, cleaned):
             yr = int(m.group(1))
-            if 1995 <= yr <= 2026:
+            if 1995 <= yr <= date.today().year + 1:
                 return yr
     return None
 
@@ -677,6 +678,10 @@ def normalize_fuel(raw_fuel: str, text: str = "") -> str:
         cleaned_text = re.sub(pat, " ", cleaned_text)
 
     combined = f"{raw_f} {cleaned_text}"
+
+    # "E-Tech full hybrid" de Renault NO se enchufa aunque algunos anuncios lo marquen asi
+    if re.search(r"\bfull\s+hyb|\bfull\s+hib", combined):
+        return "Híbrido"
 
     # 1. Hibrido enchufable (PHEV)
     if any(k in combined for k in ("enchufable", "phev", "plug-in", "plug in")):

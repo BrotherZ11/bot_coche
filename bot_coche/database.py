@@ -192,6 +192,21 @@ class Database:
                     error_message TEXT DEFAULT ''
                 );
 
+                -- Revision completa de cada ficha: evita releer la misma pagina en cada escaneo
+                CREATE TABLE IF NOT EXISTS reviews (
+                    url TEXT PRIMARY KEY,
+                    reviewed_at TEXT NOT NULL,
+                    data_json TEXT NOT NULL
+                );
+
+                -- Todos los precios vistos (tambien los de coches descartados) para estimar el mercado
+                CREATE TABLE IF NOT EXISTS market_samples (
+                    url TEXT PRIMARY KEY,
+                    make TEXT, model TEXT, title TEXT, fuel TEXT,
+                    year INTEGER, km INTEGER, price_cash INTEGER,
+                    seen_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS bot_meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -203,6 +218,8 @@ class Database:
                 "ALTER TABLE listings ADD COLUMN is_exception_10k INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE listings ADD COLUMN exception_reason_10k TEXT DEFAULT ''",
                 "ALTER TABLE listings ADD COLUMN exception_worthy_10k INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE listings ADD COLUMN finance_offer_json TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE listings ADD COLUMN analysis_json TEXT NOT NULL DEFAULT '{}'",
             ):
                 try:
                     conn.execute(col_def)
@@ -225,6 +242,66 @@ class Database:
             conn.execute(
                 "INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, str(value)),
+            )
+
+    # ------------------------------------------------ Revisiones y mercado
+    def get_reviews(self, max_age_hours: int = 72) -> dict[str, dict[str, Any]]:
+        """Revisiones de ficha todavia vigentes, por URL."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).replace(microsecond=0).isoformat()
+        with self.connect() as conn:
+            rows = conn.execute("SELECT url, data_json FROM reviews WHERE reviewed_at >= ?", (cutoff,)).fetchall()
+        return {r["url"]: json.loads(r["data_json"]) for r in rows}
+
+    def save_reviews(self, listings: list[RawListing]) -> int:
+        fresh = [r for r in listings if r.review and not r.review.get("cached")]
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT INTO reviews (url, reviewed_at, data_json) VALUES (?, ?, ?) "
+                "ON CONFLICT(url) DO UPDATE SET reviewed_at = excluded.reviewed_at, data_json = excluded.data_json",
+                [(r.url, r.review.get("at") or utc_now_iso(), json.dumps(r.review, ensure_ascii=False)) for r in fresh],
+            )
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).replace(microsecond=0).isoformat()
+            conn.execute("DELETE FROM reviews WHERE reviewed_at < ?", (cutoff,))
+        return len(fresh)
+
+    def record_market_samples(self, listings: list[RawListing], max_age_days: int = 21) -> None:
+        now = utc_now_iso()
+        rows = [
+            (r.url, r.make, r.model, r.title, r.fuel, r.year, r.km, r.price_cash, now)
+            for r in listings
+            if r.price_cash and r.price_cash >= 3500 and not r.price_is_financed_only and r.year and r.km
+        ]
+        with self.connect() as conn:
+            conn.executemany("INSERT OR REPLACE INTO market_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).replace(microsecond=0).isoformat()
+            conn.execute("DELETE FROM market_samples WHERE seen_at < ?", (cutoff,))
+
+    def analyze_all(self) -> dict[str, int]:
+        """Calcula mercado, etiqueta, coste de compra y revision de todos los coches guardados."""
+        from .analysis import analyze
+        from .market import Market
+
+        reviews = self.get_reviews(max_age_hours=24 * 30)
+        counts: dict[str, int] = {}
+        with self.connect() as conn:
+            samples = [dict(r) for r in conn.execute("SELECT * FROM market_samples")]
+            rows = [self._hydrate_row(r) for r in conn.execute("SELECT * FROM listings")]
+            market = Market([*samples, *rows])
+            updates = []
+            for row in rows:
+                urls = [row["url"], *(a.get("url") for a in row["alt_urls"])]
+                review = next((reviews[u] for u in urls if u in reviews), {})
+                result = analyze(row, review, market)
+                counts[result["deal"]] = counts.get(result["deal"], 0) + 1
+                updates.append((json.dumps(result, ensure_ascii=False), row["id"]))
+            conn.executemany("UPDATE listings SET analysis_json = ? WHERE id = ?", updates)
+        return counts
+
+    def set_finance_offers(self, offers: dict[int, dict[str, Any]]) -> None:
+        with self.connect() as conn:
+            conn.executemany(
+                "UPDATE listings SET finance_offer_json = ? WHERE id = ?",
+                [(json.dumps(o, ensure_ascii=False), i) for i, o in offers.items()],
             )
 
     def upsert_listing(self, scored: ScoredListing) -> tuple[int, bool, int]:
@@ -351,8 +428,10 @@ class Database:
             # Actualizacion de anuncio existente o duplicado en otra web
             listing_id = int(existing["id"])
             alt_urls: list[dict[str, str]] = json.loads(existing["alt_urls_json"] or "[]")
-            if raw.url != existing["url"] and not any(a.get("url") == raw.url for a in alt_urls):
-                alt_urls.append({"source": raw.source, "url": raw.url})
+            other_ad = raw.url != existing["url"]
+            if other_ad:
+                alt_urls = [a for a in alt_urls if a.get("url") != raw.url]
+                alt_urls.append({"source": raw.source, "url": raw.url, "price": raw.price_cash or price})
 
             old_price = existing["effective_price"]
             old_cash = existing["price_cash"]
@@ -361,11 +440,12 @@ class Database:
             incoming_fin_only = bool(raw.price_is_financed_only)
 
             # Blindaje economico: nunca sobrescribir un precio al contado confirmado con uno financiado de OTRA fuente
+            # ni el de este anuncio con el de otro repetido de la misma web (daba falsas bajadas de precio)
             keep_existing_cash = (
-                raw.source != existing["source"]
+                other_ad
                 and old_cash is not None
                 and not old_fin_only
-                and (incoming_fin_only or incoming_cash is None)
+                and (raw.source == existing["source"] or incoming_fin_only or incoming_cash is None)
             )
             if keep_existing_cash:
                 best_price = old_cash
@@ -664,6 +744,20 @@ class Database:
                 (*params, limit),
             ).fetchall()
             return [self._hydrate_row(r) for r in rows]
+
+    def get_best(self, budget: str = "15k", limit: int = 10, verified_only: bool = True) -> list[dict[str, Any]]:
+        """Mejores coches ya revisados: calidad del coche ajustada por lo bien que esta de precio."""
+        rows = self.get_listings(tab="ranking", budget=budget, limit=2000)
+        is_10k = budget == "10k"
+
+        def _rank(row: dict[str, Any]) -> tuple[int, int]:
+            score = int((row.get("score_10k") if is_10k else row.get("score")) or 0)
+            rank = row["analysis"].get("rank")
+            return (score if rank is None else score + int(rank) - int(row.get("score") or 0), -int(row["effective_price"] or 0))
+
+        if verified_only:
+            rows = [r for r in rows if r["analysis"].get("verified") and r["analysis"].get("deal") != "sospechoso"]
+        return sorted(rows, key=_rank, reverse=True)[:limit]
 
     def get_all_listings_for_export(self, limit: int = 2000) -> list[dict[str, Any]]:
         """Devuelve todos los coches (activos, favoritos, excepciones y descartados) con su historial de precios."""
@@ -1147,6 +1241,8 @@ class Database:
         d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}") or "{}")
         d["pros"] = json.loads(d.pop("pros_json", "[]") or "[]")
         d["warnings"] = json.loads(d.pop("warnings_json", "[]") or "[]")
+        d["finance_offer"] = json.loads(d.pop("finance_offer_json", "{}") or "{}")
+        d["analysis"] = json.loads(d.pop("analysis_json", "{}") or "{}")
         d.pop("raw_json", None)
         d["has_camera"] = bool(d["has_camera"])
         d["has_screen"] = bool(d["has_screen"])

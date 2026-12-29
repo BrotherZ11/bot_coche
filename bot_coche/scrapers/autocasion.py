@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import re
-import time
-import httpx
 from bs4 import BeautifulSoup
 
 from ..config import Settings
 from ..models import RawListing
 from .base import (
-    DEFAULT_HEADERS,
     detect_equipment,
     extract_cash_and_financed_prices,
     infer_dgt_label,
@@ -23,6 +20,7 @@ from .base import (
     parse_price_strict_eur,
     parse_year,
 )
+from .common import crawl
 
 BASE_URL = "https://www.autocasion.com"
 
@@ -121,37 +119,10 @@ def _parse_autocasion_page(html: str) -> list[RawListing]:
     return listings
 
 
-def fetch_autocasion(settings: Settings, max_pages: int = 5) -> list[RawListing]:
-    results: dict[str, RawListing] = {}
-    b10 = settings.budget10_exception_max_price_eur
+def fetch_autocasion(settings: Settings, max_pages: int = 10) -> list[RawListing]:
+    # Sin parametros de orden: su robots.txt los excluye
     urls = [
-        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=desc&sort=updated_at&page={p}"
-        for p in range(1, max_pages + 1)
-    ] + [
-        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&direction=asc&sort=price&page={p}"
-        for p in range(1, 4)
-    ] + [
-        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={b10}&direction=desc&sort=updated_at&page={p}"
-        for p in range(1, 4)
-    ] + [
-        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={b10}&direction=asc&sort=price&page={p}"
-        for p in range(1, 4)
-    ] + [
-        f"{BASE_URL}/coches-segunda-mano/{slug}-cambio-automatic?precio_hasta={b10}&direction=asc&sort=price"
-        for slug in ("toyota", "hyundai", "kia", "seat", "skoda", "volkswagen")
+        f"{BASE_URL}/coches-segunda-mano/cambio-automatic?precio_hasta={settings.exception_max_price_eur}&page={n}"
+        for n in range(1, max_pages + 1)
     ]
-
-    with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        for url in urls:
-            resp = client.get(url)
-            if resp.status_code == 404:
-                continue
-            if resp.status_code in (403, 429):
-                # Bloqueo anti-bot en IP de datacenter; salir limpiamente sin romper el escaneo
-                return list(results.values())
-            resp.raise_for_status()
-            for item in _parse_autocasion_page(resp.text):
-                if (item.effective_price or 0) <= settings.exception_max_price_eur:
-                    results[item.external_id] = item
-            time.sleep(0.25)
-    return list(results.values())
+    return crawl(urls, _parse_autocasion_page, settings.exception_max_price_eur, delay=0.7)

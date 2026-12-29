@@ -3,217 +3,144 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>bot_coche — Dashboard Completo y Ranking Automáticos</title>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="referrer" content="no-referrer"/>
+  <title>bot_coche · Tu próximo coche automático</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🚗%3C/text%3E%3C/svg%3E"/>
   <link rel="stylesheet" href="{{ css_href }}"/>
 </head>
 <body data-mode="{{ mode }}" data-url="{{ data_url }}" data-repo="{{ repo_url }}">
-  <div class="container">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-row">
-          <h1>🚗 bot_coche · Buscador 24/7 y Ranking Inteligente</h1>
-          <span id="mode-pill" class="pill pill-accent">{{ "Modo Local En Vivo" if mode == "local" else "GitHub Pages 24/7" }}</span>
-          <span id="updated-pill" class="pill">Cargando...</span>
-        </div>
-        <p id="header-sub">Automáticos · Contado &lt;{{ "{:,}".format(max_price).replace(",", ".") }} € · &lt;{{ "{:,}".format(max_km).replace(",", ".") }} km · Cámara/Pantalla · Setenil / Ronda / Ronda–Málaga · Escaneo cada {{ interval_min }} min</p>
-      </div>
-      <div class="actions">
+  <header class="top">
+    <div class="wrap top-in">
+      <div class="brand"><span class="logo" aria-hidden="true">🚗</span><div><strong>bot_coche</strong><small id="updated">Cargando…</small></div></div>
+      <nav class="top-actions">
+        <button class="btn ghost" data-act="open-add">➕ <span>Añadir enlace</span></button>
+        <button class="btn ghost" data-act="open-profile">👤 <span>Mi situación</span></button>
         {% if mode == "local" %}
-          <span id="tg-status" class="pill">Telegram: comprobando...</span>
-          <button id="btn-tg-test" class="btn" onclick="testTelegram()">Probar Telegram</button>
-          <button id="btn-scan" class="btn btn-primary" onclick="triggerScan()">🔄 Buscar ahora</button>
+          <button class="btn primary" id="btn-scan" data-act="scan">Buscar ahora</button>
         {% else %}
-          <button id="btn-refresh-static" class="btn btn-primary" onclick="refreshStaticData()">🔄 Actualizar datos</button>
-          <a class="btn" href="{{ repo_url }}/actions/workflows/scan.yml" target="_blank" rel="noopener">⚡ Escaneo en GitHub</a>
-          <button class="btn" onclick="exportUserPrefs()">💾 Exportar favoritos</button>
-          <label class="btn" style="cursor:pointer;">📂 Importar<input type="file" accept="application/json" hidden onchange="importUserPrefs(event)"/></label>
+          <button class="btn primary" id="btn-refresh" data-act="refresh">Actualizar</button>
         {% endif %}
-      </div>
-    </header>
-
-    <section class="budget-switcher" id="budget-switcher">
-      <button id="btn-budget-15k" class="budget-pill active" type="button" onclick="setBudgetMode('15k')">
-        💶 Presupuesto &le; 15.000 € <span class="cnt" id="cnt-b15">0</span>
-      </button>
-      <button id="btn-budget-10k" class="budget-pill" type="button" onclick="setBudgetMode('10k')">
-        🏷️ Presupuesto &le; 10.000 € <span class="cnt" id="cnt-b10">0</span>
-      </button>
-    </section>
-
-    <section id="reliability-banner" class="reliability-banner">
-      <span>🛡️ <strong>Auditoría mecánica activa:</strong> descartados automáticamente <b>1.2 PureTech</b> (correa húmeda), <b>Ford EcoBoost &lt;2020 / EcoBlue / PowerShift</b>, <b>1.5 BlueHDi &le;2022</b>, <b>Renault 1.2 TCe</b>, <b>cambios pilotados</b> (ETG/CMP/Easy-R), <b>Nissan CVT &le;2019</b>, <b>1.6 THP/VTi</b> y <b>DSG seco &le;2015</b>.</span>
-      <span class="muted-sm">✅ <strong>Limpieza automática:</strong> se verifican las URLs activas y se purgan anuncios vendidos, retirados o de vehículos con robo/embargo/avería.</span>
-    </section>
-
-    <section id="budget10-guide" class="budget-guide hidden">
-      <strong>🔎 Guía sección &le; 10.000 € (automático, 5 plazas, &lt;100.000 km, cámara/pantalla — sin motores de alto riesgo):</strong>
-      <span>✅ <b>Recomendados Setenil / Ronda–Málaga</b>: Toyota Yaris / Auris Hybrid, Honda Jazz, Suzuki Swift, Mazda 2/3, Hyundai i20/i30/Ioniq, Kia Rio/Ceed/Niro, Seat/Skoda/VW (2016+), Opel Corsa 1.4 Auto (2015–19), Renault 1.3 TCe / 1.5 dCi EDC.</span>
-      <span>⭐ <b>Excepciones</b>: solo destacan hasta 11.200 € unidades limpias con puntuación &ge; 76/100 y sin alertas críticas.</span>
-    </section>
-
-    <section class="stats-grid">
-      <div class="stat-card"><div class="stat-label">Mostrados / Total</div><div class="stat-value" id="kpi-shown">-</div></div>
-      <div class="stat-card"><div class="stat-label">Mejor Puntuación</div><div class="stat-value" id="kpi-best">-</div></div>
-      <div class="stat-card"><div class="stat-label">Precio Medio Contado</div><div class="stat-value" id="kpi-avg-price">-</div></div>
-      <div class="stat-card"><div class="stat-label">Km Medios</div><div class="stat-value" id="kpi-avg-km">-</div></div>
-      <div class="stat-card"><div class="stat-label">En Andalucía</div><div class="stat-value" id="kpi-and">-</div></div>
-      <div class="stat-card" title="Coches mostrados con puntuación de fiabilidad ≥ 9/12"><div class="stat-label">Alta Fiabilidad (&ge;9/12)</div><div class="stat-value" id="kpi-eq">-</div></div>
-    </section>
-
-    <div class="sources-bar" id="sources-bar"></div>
-
-    <details class="watchlist-panel">
-      <summary class="watchlist-summary">➕ Analizar y añadir coche por enlace (comprueba PureTech, averías y precio real)</summary>
-      <div class="watchlist-body">
-        <div class="watchlist-bar">
-          <input id="w-url" class="input" type="url" placeholder="Pega la URL de cualquier anuncio (AutoScout24, Wallapop, Coches.com, concesionario...)"/>
-          <button id="btn-w-add" class="btn btn-primary" onclick="addWatchlistUrl()">🔍 Analizar y añadir</button>
-          <button id="btn-w-manual-toggle" class="btn" type="button" onclick="toggleManualWatchlist()">⚙️ Datos manuales</button>
-          <span id="w-msg" class="muted-sm"></span>
-        </div>
-        <div id="w-manual-box" class="watchlist-manual-grid hidden">
-          <input id="w-title" class="input" type="text" placeholder="Título / Modelo (ej. Toyota Yaris 120H Active)"/>
-          <input id="w-price" class="input" type="text" inputmode="numeric" placeholder="Precio contado € (ej. 14900)"/>
-          <input id="w-km" class="input" type="number" min="0" step="500" placeholder="Kilómetros"/>
-          <input id="w-year" class="input" type="number" min="2014" max="2026" placeholder="Año (ej. 2022)"/>
-          <input id="w-prov" class="input" type="text" placeholder="Provincia (ej. Málaga)"/>
-          <select id="w-fuel" class="select">
-            <option value="">Combustible (auto)</option>
-            <option value="Híbrido">Híbrido</option>
-            <option value="Gasolina">Gasolina</option>
-            <option value="Diésel">Diésel</option>
-            <option value="Híbrido Enchufable">Híbrido Enchufable</option>
-            <option value="GLP">GLP</option>
-            <option value="Eléctrico">Eléctrico</option>
-          </select>
-          <label class="check"><input type="checkbox" id="w-cam"/> 📷 Cámara</label>
-          <label class="check"><input type="checkbox" id="w-scr"/> 📱 Pantalla</label>
-        </div>
-        <div id="w-result" class="analysis-result-card hidden"></div>
-        <div class="muted-sm" style="margin-top:6px;">
-          💡 También puedes enviar cualquier enlace directamente a tu <strong>bot de Telegram</strong> o completarlo arriba si la web bloquea bots.
-        </div>
-      </div>
-    </details>
-
-    <section class="tabs-bar">
-      <div class="tabs" id="tabs">
-        <button class="tab active" data-tab="ranking">🏆 Ranking Top <span class="cnt" id="cnt-ranking">0</span></button>
-        <button class="tab" data-tab="all">🌐 Todos los coches <span class="cnt" id="cnt-all">0</span></button>
-        <button class="tab" data-tab="new24">🆕 Nuevos 24h <span class="cnt" id="cnt-new24">0</span></button>
-        <button class="tab" data-tab="budget">💶 En presupuesto <span class="cnt" id="cnt-budget">0</span></button>
-        <button class="tab" data-tab="exceptions">⭐ Excepciones <span class="cnt" id="cnt-exceptions">0</span></button>
-        <button class="tab" data-tab="andalucia">📍 Andalucía <span class="cnt" id="cnt-andalucia">0</span></button>
-        <button class="tab" data-tab="drops">📉 Bajadas <span class="cnt" id="cnt-drops">0</span></button>
-        <button class="tab" data-tab="favorites">❤️ Favoritos <span class="cnt" id="cnt-favorites">0</span></button>
-        <button class="tab" data-tab="compare">⚖️ Comparar <span class="cnt" id="cnt-compare">0</span></button>
-        <button class="tab" data-tab="discarded">🗑 Descartados <span class="cnt" id="cnt-discarded">0</span></button>
-      </div>
-      <div class="view-actions">
-        <button class="btn btn-sm" id="btn-toggle-charts" onclick="toggleCharts()">📊 Gráficos</button>
-        <button class="btn btn-sm" id="btn-view-cards" onclick="setViewMode('cards')">Tarjetas</button>
-        <button class="btn btn-sm" id="btn-view-table" onclick="setViewMode('table')">Tabla</button>
-      </div>
-    </section>
-
-    <section class="filters-panel">
-      <div class="filters-row">
-        <input id="f-q" class="input search-input" type="search" placeholder="🔍 Buscar marca, modelo, versión, ciudad, provincia, vendedor..."/>
-        <select id="f-sort" class="select">
-          <option value="score">Orden: Mejor puntuación</option>
-          <option value="price_asc">Orden: Precio más bajo</option>
-          <option value="price_desc">Orden: Precio más alto</option>
-          <option value="km_asc">Orden: Menos kilómetros</option>
-          <option value="year_desc">Orden: Más reciente</option>
-          <option value="andalucia">Orden: Más cerca de Setenil/Ronda</option>
-          <option value="drop_desc">Orden: Mayor bajada de precio</option>
-          <option value="newest">Orden: Recién encontrados</option>
-        </select>
-        <button class="btn btn-sm" onclick="resetFilters()">↺ Limpiar filtros</button>
-      </div>
-
-      <div class="sliders-grid">
-        <label class="slider-box">
-          <span>Precio máx.: <strong id="lbl-price">17.000 €</strong></span>
-          <input type="range" id="r-price" min="5000" max="17000" step="250" value="17000"/>
-        </label>
-        <label class="slider-box">
-          <span>Km máx.: <strong id="lbl-km">130.000 km</strong></span>
-          <input type="range" id="r-km" min="10000" max="130000" step="5000" value="130000"/>
-        </label>
-        <label class="slider-box">
-          <span>Año mín.: <strong id="lbl-year">2014</strong></span>
-          <input type="range" id="r-year" min="2014" max="2026" step="1" value="2014"/>
-        </label>
-        <label class="slider-box">
-          <span>Puntuación mín.: <strong id="lbl-score">0 pts</strong></span>
-          <input type="range" id="r-score" min="0" max="90" step="2" value="0"/>
-        </label>
-      </div>
-
-      <div class="selects-grid">
-        <select id="f-make" class="select"><option value="">Todas las marcas</option></select>
-        <select id="f-fuel" class="select"><option value="">Todos los combustibles</option></select>
-        <select id="f-dgt" class="select">
-          <option value="">Todas las etiquetas DGT</option>
-          <option value="0">Etiqueta 0</option>
-          <option value="ECO">Etiqueta ECO</option>
-          <option value="C">Etiqueta C</option>
-          <option value="B">Etiqueta B</option>
-        </select>
-        <select id="f-province" class="select"><option value="">Todas las provincias</option></select>
-        <select id="f-source" class="select"><option value="">Todas las plataformas</option></select>
-        <select id="f-seller" class="select">
-          <option value="">Todos los vendedores</option>
-          <option value="particular">Particular</option>
-          <option value="concesionario">Concesionario</option>
-          <option value="concesionario_oficial">Concesionario oficial</option>
-          <option value="compraventa">Compraventa</option>
-          <option value="descubrimiento_web">Descubrimiento web</option>
-        </select>
-      </div>
-
-      <div class="toggles-row">
-        <label class="check"><input type="checkbox" id="f-peninsula"/> 🇪🇸 Solo Península</label>
-        <label class="check"><input type="checkbox" id="f-cash"/> 💵 Solo contado confirmado</label>
-        <label class="check"><input type="checkbox" id="f-cam"/> 📷 Con cámara</label>
-        <label class="check"><input type="checkbox" id="f-scr"/> 📱 Con pantalla / CarPlay</label>
-        <label class="check"><input type="checkbox" id="f-eco"/> 🌿 Solo ECO / 0</label>
-        <label class="check"><input type="checkbox" id="f-safe"/> 🛡️ Sin alertas críticas</label>
-        <label class="check"><input type="checkbox" id="f-highrel"/> 🏆 Alta fiabilidad (&ge;9/12)</label>
-      </div>
-    </section>
-
-    <section id="charts-panel" class="charts-panel">
-      <div class="chart-card scatter-card">
-        <div class="chart-head">
-          <h3>📈 Mapa Oportunidades: Precio Contado vs Kilómetros</h3>
-          <span id="scatter-hint" class="muted-sm">Zona verde = objetivo (&le;15.000 € y &le;100.000 km) · Haz clic en un punto para ver el coche</span>
-        </div>
-        <div id="scatter-wrap" class="scatter-wrap"></div>
-      </div>
-      <div class="chart-card">
-        <h3>⛽ Combustible y Etiquetas</h3>
-        <div id="fuel-chart" class="bars-list"></div>
-      </div>
-      <div class="chart-card">
-        <h3>🏷️ Top Marcas Filtradas</h3>
-        <div id="make-chart" class="bars-list"></div>
-      </div>
-    </section>
-
-    <main id="listings-root" class="list">
-      <div class="empty">Cargando catálogo de vehículos...</div>
-    </main>
-  </div>
-
-  <!-- Modal de detalle completo + calculadora préstamo personal vs financiado -->
-  <div id="detail-modal" class="modal hidden" onclick="if(event.target===this) closeModal()">
-    <div class="modal-dialog">
-      <button class="modal-close" onclick="closeModal()">✕</button>
-      <div id="modal-body"></div>
+      </nav>
     </div>
-  </div>
+  </header>
+
+  <main class="wrap">
+    <section id="situation" class="situation" aria-live="polite"></section>
+
+    <section id="hero" class="hero" hidden>
+      <div class="sec-head"><h1 id="hero-title">Las mejores opciones ahora</h1><p id="hero-sub"></p></div>
+      <div id="hero-cards" class="hero-cards"></div>
+    </section>
+
+    <section class="finder">
+      <div class="finder-row">
+        <div class="seg" role="group" aria-label="Presupuesto">
+          <button id="btn-budget-15k" type="button" data-budget="15k" class="on">Hasta 15.000 €</button>
+          <button id="btn-budget-10k" type="button" data-budget="10k">Hasta 10.000 €</button>
+        </div>
+        <input id="f-q" class="field grow" type="search" placeholder="Marca, modelo, ciudad…" aria-label="Buscar"/>
+        <select id="f-sort" class="field" aria-label="Ordenar por">
+          <option value="best">Mejores para mí</option>
+          <option value="deal">Más rebajados frente al mercado</option>
+          <option value="price">Precio más bajo</option>
+          <option value="km">Menos kilómetros</option>
+          <option value="year">Más nuevos</option>
+          <option value="near">Más cerca</option>
+          <option value="recent">Recién encontrados</option>
+        </select>
+      </div>
+      <div id="chips" class="chips" role="group" aria-label="Filtros rápidos"></div>
+      <details class="more" id="more-filters">
+        <summary>Más filtros <span id="more-count" class="count" hidden></span></summary>
+        <div class="more-grid">
+          <label>Precio máximo <output id="lbl-price"></output><input type="range" id="r-price" min="5000" max="17000" step="250" value="17000"/></label>
+          <label>Kilómetros máximos <output id="lbl-km"></output><input type="range" id="r-km" min="10000" max="130000" step="5000" value="130000"/></label>
+          <label>Año mínimo <output id="lbl-year"></output><input type="range" id="r-year" min="2014" max="2027" step="1" value="2014"/></label>
+          <label>Marca<select id="f-make" class="field"></select></label>
+          <label>Combustible<select id="f-fuel" class="field"></select></label>
+          <label>Provincia<select id="f-province" class="field"></select></label>
+          <label>Web<select id="f-source" class="field"></select></label>
+          <label>Vendedor<select id="f-seller" class="field"><option value="">Todos</option><option value="pro">Profesional (con garantía)</option><option value="particular">Particular</option></select></label>
+          <label class="tick"><input type="checkbox" id="f-cam"/> Con cámara o sensores</label>
+          <label class="tick"><input type="checkbox" id="f-highrel"/> Solo mecánica muy fiable</label>
+          <label class="tick"><input type="checkbox" id="f-exc"/> Incluir los que se pasan de precio o km</label>
+          <button class="btn ghost" data-act="reset">Quitar filtros</button>
+        </div>
+      </details>
+    </section>
+
+    <div class="result-head"><h2 id="result-title">Coches</h2><span id="result-count"></span></div>
+    <section id="list" class="grid" aria-live="polite"><p class="empty">Cargando coches…</p></section>
+    <div class="center"><button id="btn-more" class="btn" data-act="more" hidden>Ver más coches</button></div>
+
+    <section class="foot-grid">
+      <div class="panel">
+        <h3>Buscar también en otras webs</h3>
+        <p class="soft">Estas webs no dejan que el bot las consulte, o solo a ratos. Ábrelas tú; si ves algo que te guste, pega el anuncio en «Añadir enlace» y se revisa igual.</p>
+        <div id="deep-links" class="links"></div>
+      </div>
+      <div class="panel">
+        <h3>Webs que se revisan solas</h3>
+        <div id="sources" class="sources"></div>
+      </div>
+      <details class="panel wide" id="reliability-banner">
+        <summary><h3>Cómo se eligen y etiquetan los coches</h3></summary>
+        <ul class="plain">
+          <li><b>Revisión previa.</b> Se abre la ficha completa antes de recomendar un coche: precio al contado, financiado, cambio, daños, plazas y equipamiento. Los que aún no se han podido abrir están en «Sin revisar».</li>
+          <li><b>Etiquetas.</b> Comparan el precio <b>al contado</b> con anuncios parecidos (mismo modelo, ajustando año y km): 🔥 chollo si está un 12 % o más por debajo, ✅ buena compra desde un 5 %, 💸 caro si pasa del 6 %. Son precios de anuncio, no de venta final, y el buscador solo mira coches de hasta 16.800 €, así que en modelos caros la referencia puede quedarse corta.</li>
+          <li><b>Mecánicas descartadas.</b> 1.2 PureTech, Ford EcoBoost anterior a 2020, EcoBlue y PowerShift, 1.5 BlueHDi hasta 2022, Renault 1.2 TCe, cambios pilotados (ETG, CMP, Easy-R), Nissan CVT hasta 2019, 1.6 THP/VTi y DSG hasta 2015.</li>
+          <li><b>Pagos.</b> Las cuotas son estimaciones con los intereses que ves en «Mi situación». Si el vendedor publica su interés se usa ese; si no, se supone un 9,99 % TIN más 3 % de apertura. No es asesoramiento financiero.</li>
+        </ul>
+      </details>
+    </section>
+    <footer class="foot">
+      <button class="link" data-act="export-prefs">Guardar copia de favoritos y notas</button>
+      <label class="link">Recuperar copia<input id="import-prefs" type="file" accept="application/json" hidden/></label>
+      {% if mode == "local" %}<button class="link" data-act="telegram">Probar Telegram</button>{% else %}<a class="link" href="{{ repo_url }}/actions/workflows/scan.yml" target="_blank" rel="noopener">Lanzar una búsqueda en GitHub</a>{% endif %}
+    </footer>
+  </main>
+
+  <div id="compare-bar" class="compare-bar" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <dialog id="dlg-detail" class="dlg wide-dlg"><div id="detail-body"></div></dialog>
+  <dialog id="dlg-compare" class="dlg wide-dlg"><div id="compare-body"></div></dialog>
+
+  <dialog id="dlg-profile" class="dlg">
+    <form id="profile-form" method="dialog">
+      <div class="dlg-head"><h2>Mi situación</h2><button type="button" class="x" data-act="close" aria-label="Cerrar">✕</button></div>
+      <p class="soft">🔒 Se guarda solo en {{ "este ordenador" if mode == "local" else "este navegador" }}. No se publica ni se envía a ninguna parte.</p>
+      <div id="profile-fields" class="form-grid"></div>
+      <div id="profile-preview" class="preview"></div>
+      <div class="dlg-foot">
+        <label class="btn ghost">Cargar archivo<input id="import-profile" type="file" accept="application/json" hidden/></label>
+        <button type="button" class="btn ghost" data-act="clear-profile">Borrar</button>
+        <button type="submit" class="btn primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-add" class="dlg">
+    <form id="add-form" method="dialog">
+      <div class="dlg-head"><h2>Añadir un coche por su enlace</h2><button type="button" class="x" data-act="close" aria-label="Cerrar">✕</button></div>
+      <p class="soft">Pega el anuncio y lo reviso: mecánica, precio al contado y financiado, y si está bien de precio.</p>
+      <input id="w-url" class="field" type="url" required placeholder="https://…"/>
+      <details class="more"><summary>La web no deja leer el anuncio: escribir los datos</summary>
+        <div class="form-grid">
+          <label>Marca y modelo<input id="w-title" class="field" placeholder="Toyota Yaris 120H Active"/></label>
+          <label>Precio al contado €<input id="w-price_cash" class="field" inputmode="numeric"/></label>
+          <label>Precio financiado €<input id="w-price_financed" class="field" inputmode="numeric"/></label>
+          <label>Kilómetros<input id="w-km" class="field" inputmode="numeric"/></label>
+          <label>Año<input id="w-year" class="field" inputmode="numeric"/></label>
+          <label>Provincia<input id="w-province" class="field"/></label>
+          <label>Combustible<select id="w-fuel" class="field"><option value="">No lo sé</option><option>Híbrido</option><option>Gasolina</option><option>Diésel</option><option>Híbrido Enchufable</option><option>GLP</option><option>Eléctrico</option></select></label>
+        </div>
+      </details>
+      <div id="w-result" class="add-result" aria-live="polite"></div>
+      <div class="dlg-foot"><button type="submit" class="btn primary" id="btn-w-add">Revisar coche</button></div>
+    </form>
+  </dialog>
 
   <script src="{{ js_src }}"></script>
 </body>

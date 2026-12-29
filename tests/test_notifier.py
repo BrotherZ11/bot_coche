@@ -79,9 +79,13 @@ def test_runner_sends_top10_when_new_car_enters_top10(tmp_path, monkeypatch):
         province="Málaga",
         has_camera=True,
         has_screen=True,
+        review={"status": "ok", "at": "2026-12-29T00:00:00+00:00"},
     )
 
     import bot_coche.runner as runner_mod
+
+    # Sin red: las comprobaciones de anuncios vivos se prueban aparte
+    monkeypatch.setattr(runner_mod, "verify_listings_liveness", lambda *a, **k: {"removed_dead": 0})
 
     monkeypatch.setitem(runner_mod.SCRAPER_REGISTRY, "syrsa_yamovil", lambda s: [new_car])
     monkeypatch.setattr(runner_mod, "enrich_listings", lambda items, s: 0)
@@ -103,7 +107,8 @@ def test_runner_sends_top10_when_new_car_enters_top10(tmp_path, monkeypatch):
     assert summary.notified == 1
     assert sent_alerts == [("new-1", 1)]
     assert len(sent_top10) == 1
-    assert sent_top10[0][0] == 2
+    # El coche antiguo no se ha revisado: no entra en el ranking recomendado
+    assert sent_top10[0][0] == 1
     assert sent_top10[0][2] == "https://brotherz11.github.io/bot_coche/"
 
 

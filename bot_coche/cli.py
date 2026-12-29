@@ -12,7 +12,7 @@ from rich.table import Table
 
 from .config import Settings
 from .database import Database
-from .detail_enricher import verify_listings_liveness
+from .detail_enricher import failures, verify_listings_liveness
 from .notifier import TelegramNotifier, format_url_analysis_reply
 from .runner import SCRAPER_REGISTRY, export_static_ranking, run_scan
 from .scrapers.custom_watchlist import analyze_and_save_url
@@ -37,7 +37,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     table.add_column("Nuevos", justify="right")
     table.add_column("Detalle")
     for src, st in summary.source_stats.items():
-        status_str = "[green]OK[/green]" if st["status"] == "ok" else "[red]ERROR[/red]"
+        status_str = {"ok": "[green]OK[/green]", "blocked": "[yellow]BLOQUEADO[/yellow]", "empty": "[yellow]VACÍO[/yellow]"}.get(
+            st["status"], "[red]ERROR[/red]"
+        )
         table.add_row(src, status_str, str(st["found"]), str(st["new"]), st["error"][:60])
     console.print(table)
     console.print(
@@ -48,6 +50,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         f"[bold]Retirados purgados:[/bold] {summary.dead_removed} | "
         f"[bold]Notificados:[/bold] {summary.notified}"
     )
+    if failures:
+        console.print("Fichas sin abrir: " + " · ".join(f"{k} ×{n}" for k, n in failures.most_common(8)))
     return 0
 
 
@@ -55,7 +59,7 @@ def _cmd_ranking(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     db = Database(settings.db_path)
     budget = getattr(args, "budget", "15k")
-    rows = db.get_listings(
+    rows = db.get_best(budget=budget, limit=args.limit) if args.tab == "ranking" and not args.andalucia else db.get_listings(
         tab=args.tab,
         andalucia_only=args.andalucia,
         limit=args.limit,
@@ -139,6 +143,7 @@ def _cmd_cleanup(_: argparse.Namespace) -> int:
     live_res = verify_listings_liveness(db, settings, seen_keys=set(), max_checks=400)
     stale_cnt = db.prune_stale_listings(max_age_days=3)
     purged_disc = db.purge_old_discarded(max_age_days=7)
+    db.analyze_all()
     out = export_static_ranking(db, settings)
     console.print(
         f"[bold green]Limpieza completada:[/bold green] "

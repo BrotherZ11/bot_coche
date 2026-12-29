@@ -43,6 +43,10 @@ class RawListing:
     is_super_deal: bool = False
     price_evaluation: int | None = None
     raw_data: dict[str, Any] = field(default_factory=dict)
+    # Oferta de financiacion publicada: tin, tae, months, monthly, entry, total
+    finance_offer: dict[str, Any] = field(default_factory=dict)
+    # Resultado de la revision de la ficha (vacio = pendiente de revisar)
+    review: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

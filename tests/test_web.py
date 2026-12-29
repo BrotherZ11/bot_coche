@@ -237,9 +237,28 @@ def test_dashboard_dual_budget_10k_and_switcher(tmp_path):
     assert 'id="reliability-banner"' in html_text
 
 
+def test_profile_stays_local_and_out_of_public_files(tmp_path):
+    cfg = Settings(db_path=tmp_path / "p.db", docs_dir=tmp_path / "docs")
+    client = TestClient(create_app(cfg, with_scheduler=False))
+    assert client.get("/api/profile").json() == {}
+    assert client.post("/api/profile", json={"income": 4321.5, "nota": "texto"}).json() == {"ok": True}
+    assert client.get("/api/profile").json() == {"income": 4321.5}
+    # La web publica no puede leerlo aunque el servidor local este encendido
+    assert client.get("/api/profile", headers={"Origin": "https://brotherz11.github.io"}).status_code == 403
+    assert client.get("/api/profile", headers={"Host": "malicioso.example"}).status_code == 403
+
+    export_static_ranking(Database(cfg.db_path), cfg)
+    for path in cfg.docs_dir.iterdir():
+        assert "4321" not in path.read_text(encoding="utf-8")
+
+
 def test_watchlist_rejects_puretech_with_clear_reason(tmp_path, monkeypatch):
     from bot_coche.web import app as web_app
 
+    import bot_coche.scrapers.custom_watchlist as cw
+
+    # Sin esto la prueba escribe en el data/watchlist.json real
+    monkeypatch.setattr(cw, "DEFAULT_WATCHLIST_PATH", tmp_path / "watchlist.json")
     cfg = Settings(db_path=tmp_path / "wpure.db", docs_dir=tmp_path / "docs")
     app = create_app(cfg, with_scheduler=False)
     client = TestClient(app)

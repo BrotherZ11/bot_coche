@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -20,8 +21,9 @@ from starlette.templating import Jinja2Templates
 
 from ..config import Settings
 from ..database import Database, utc_now_iso
+from ..finance import assumptions
 from ..notifier import TelegramNotifier
-from ..runner import export_static_ranking, run_scan
+from ..runner import export_static_ranking, run_scan, slim_item
 from ..scrapers.custom_watchlist import (
     analyze_and_save_url,
     fetch_single_url,
@@ -29,6 +31,7 @@ from ..scrapers.custom_watchlist import (
     load_watchlist_urls,
 )
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "testserver")
 WEB_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 
@@ -138,9 +141,27 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
                 "telegram_configured": notifier.is_configured,
                 "stats": db.get_stats(),
                 "sources": db.get_latest_source_runs(),
-                "items": db.get_all_listings_for_export(),
+                "assumptions": assumptions(),
+                "items": [slim_item(it) for it in db.get_all_listings_for_export()],
             }
         )
+
+    async def api_profile(request: Request) -> JSONResponse:
+        """Perfil economico privado: solo existe en este ordenador (data/perfil.json, fuera de git)."""
+        origin = request.headers.get("origin", "")
+        host = request.headers.get("host", "").split(":")[0]
+        if origin and origin.split("//")[-1].split(":")[0] not in ("127.0.0.1", "localhost") or host not in LOCAL_HOSTS:
+            return JSONResponse({"error": "Solo accesible desde este equipo"}, status_code=403)
+        path = cfg.db_path.parent / "perfil.json"
+        if request.method == "GET":
+            try:
+                return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                return JSONResponse({})
+        body = await request.json()
+        clean = {str(k)[:30]: float(v) for k, v in body.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        path.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+        return JSONResponse({"ok": True})
 
     async def api_listings(request: Request) -> JSONResponse:
         qp = request.query_params
@@ -263,6 +284,7 @@ def create_app(settings: Settings | None = None, with_scheduler: bool = False) -
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/export", api_export, methods=["GET"]),
+        Route("/api/profile", api_profile, methods=["GET", "POST"]),
         Route("/api/listings", api_listings, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
         Route("/api/scan", api_scan, methods=["POST"]),

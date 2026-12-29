@@ -468,6 +468,15 @@ def diagnose_rejection_reason(raw: RawListing, settings: Settings) -> str:
     return "No cumple alguno de los filtros obligatorios del buscador."
 
 
+def mark_reviewed(raw: RawListing) -> None:
+    """La ficha de un enlace pegado por el usuario ya se ha leido entera."""
+    from ..detail_enricher import _snapshot
+    from ..finance import extract_finance_offer
+
+    raw.finance_offer = {**extract_finance_offer(raw.description), **raw.finance_offer}
+    raw.review = _snapshot(raw, raw.price_listed or raw.effective_price, f"{raw.title} {raw.description}", "ficha")
+
+
 def fetch_single_url(url: str) -> RawListing | None:
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=14.0, follow_redirects=True) as client:
         resp = client.get(url)
@@ -539,9 +548,14 @@ def analyze_and_save_url(
             },
         }
 
+    mark_reviewed(raw)
     lid, is_new, _ = db.upsert_listing(scored)
+    db.save_reviews([raw])
+    if raw.finance_offer:
+        db.set_finance_offers({lid: raw.finance_offer})
+    db.analyze_all()
     row = db.get_listing_by_id(lid)
-    ranking_rows = db.get_listings(tab="ranking", limit=500)
+    ranking_rows = db.get_best(limit=2000, verified_only=False)
     rank_pos = next((idx for idx, r in enumerate(ranking_rows, 1) if int(r["id"]) == lid), None)
     return {
         "saved": save_to_watchlist,
@@ -572,5 +586,7 @@ def fetch_watchlist(_: Settings, path: Path | None = None) -> list[RawListing]:
                 raw = None
             merged = apply_manual_overrides(raw, url, ov)
             if merged:
+                if raw is not None or ov.get("price_cash"):
+                    mark_reviewed(merged)
                 results.append(merged)
     return results

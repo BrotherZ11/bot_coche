@@ -40,8 +40,16 @@ def _parse_flexicar_item(item: dict) -> RawListing | None:
     if "manual" in trans.lower() and "auto" not in trans.lower():
         return None
 
-    cash_price = parse_price(item.get("price"))
-    fin_price = parse_price(item.get("financedPrice") or item.get("priceFinanced"))
+    # Ojo: en Flexicar "price" es el precio FINANCIANDO y "cashPrice" el precio al contado
+    cash_price = parse_price(item.get("cashPrice"))
+    fin_price = parse_price(item.get("price"))
+    conditions = item.get("financingConditions") or {}
+    finance_offer = {
+        "monthly": parse_price(conditions.get("quotaPrice") or item.get("quotaPrice")),
+        "months": conditions.get("months"),
+        "tin": conditions.get("TAN"),
+        "tae": conditions.get("TAEG"),
+    }
     effective_price = cash_price or fin_price
     if not effective_price:
         return None
@@ -50,7 +58,7 @@ def _parse_flexicar_item(item: dict) -> RawListing | None:
     year = parse_year(item.get("year") or item.get("registrationYear"))
     fuel = normalize_fuel(str(item.get("fuel") or ""), title)
     hp = parse_hp(item.get("power") or item.get("cv") or title)
-    dgt = infer_dgt_label(fuel, year, str(item.get("label") or item.get("environmentalLabel") or ""))
+    dgt = infer_dgt_label(fuel, year, str(item.get("ecoSticker") or item.get("label") or ""))
 
     dealership = str(item.get("carDealership") or "").strip()
     province = normalize_province(city=dealership, province=str(item.get("province") or ""))
@@ -99,18 +107,18 @@ def _parse_flexicar_item(item: dict) -> RawListing | None:
         equipment_status="confirmado" if (has_cam or has_scr or has_sen) else "sin_confirmar",
         equipment_tags=tags,
         raw_data={"id": vid},
+        finance_offer={k: v for k, v in finance_offer.items() if v},
     )
 
 
-def fetch_flexicar(settings: Settings, max_pages: int = 3) -> list[RawListing]:
+def fetch_flexicar(settings: Settings) -> list[RawListing]:
     results: dict[str, RawListing] = {}
-    urls = [
-        f"{BASE_URL}/transmision-automatica/segunda-mano/",
-        f"{BASE_URL}/transmision-automatica/segunda-mano/andalucia/",
-        f"{BASE_URL}/transmision-automatica/segunda-mano/malaga/",
+    urls = [f"{BASE_URL}/transmision-automatica/segunda-mano/"] + [
+        f"{BASE_URL}/transmision-automatica/segunda-mano/{zona}/"
+        for zona in ("malaga", "cadiz", "sevilla", "granada", "cordoba", "andalucia")
     ]
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=15.0, follow_redirects=True) as client:
-        for base in urls[:max_pages]:
+        for base in urls:
             resp = client.get(base)
             if resp.status_code == 404:
                 continue

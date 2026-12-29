@@ -7,6 +7,7 @@ import re
 import httpx
 
 from .config import Settings
+from .finance import load_profile, personal_quota
 
 
 def _fmt_eur(val: int | None) -> str:
@@ -19,6 +20,40 @@ def _fmt_km(val: int | None) -> str:
     if val is None:
         return "N/D"
     return f"{val:,} km".replace(",", ".")
+
+
+DEAL_BADGES = {
+    "chollo": "🔥 CHOLLO",
+    "buena": "✅ BUENA COMPRA",
+    "justo": "👍 Precio justo",
+    "caro": "💸 Caro",
+    "sospechoso": "⚠️ Demasiado barato: desconfía",
+    "gancho": "🎣 Precio gancho",
+}
+
+
+def format_deal_lines(row: dict) -> list[str]:
+    """Etiqueta de compra, comparacion con el mercado y coste real de cada forma de pago."""
+    info = row.get("analysis") or {}
+    lines: list[str] = []
+    badge = DEAL_BADGES.get(info.get("deal", ""))
+    ref = info.get("market") or {}
+    if badge:
+        text = f"<b>{badge}</b>"
+        if ref and info.get("pct") is not None:
+            text += f" · {info['pct']:+d} % frente a {_fmt_eur(ref.get('price'))} de mercado ({ref.get('n')} similares)"
+        lines.append(text)
+    pay = info.get("payment") or {}
+    if pay.get("loan_monthly") and pay.get("dealer_monthly") and row.get("price_financed"):
+        lines.append(
+            f"🧮 A {pay['months']} meses: préstamo ≈{pay['loan_monthly']} €/mes ({_fmt_eur(pay['loan_total'])}) · "
+            f"vendedor ≈{pay['dealer_monthly']} €/mes ({_fmt_eur(pay['dealer_total'])})"
+        )
+    # Solo si el usuario guarda su perfil como secreto; el mensaje va a su chat privado
+    mine = personal_quota(row.get("price_cash") or 0, sum((info.get("extras") or {}).values()), load_profile())
+    if mine and row.get("price_cash"):
+        lines.append(f"👤 Con tu entrada de {_fmt_eur(mine['entry'])}: ≈{mine['monthly']} €/mes × {mine['months']}; te quedan ≈{mine['left']} €/mes")
+    return lines
 
 
 def format_listing_caption(
@@ -73,6 +108,7 @@ def format_listing_caption(
         header,
         f"<b>{title}</b>",
         price_line,
+        *format_deal_lines(row),
         f"📅 {year} · 🛣 {km} · ⛽ {fuel}{hp} · 🏷 Etiqueta {dgt}",
         f"📍 {loc} · 🏢 {source}",
         f"📷 Equipamiento: {eq_str}",
@@ -119,6 +155,7 @@ def format_url_analysis_reply(result: dict, dashboard_url: str = "") -> str:
             f"<b>{title}</b>",
             pos_str,
             price_line,
+            *format_deal_lines(row),
             f"📅 {row.get('year') or 'N/D'} · 🛣 {_fmt_km(row.get('km'))} · ⛽ {html.escape(str(row.get('fuel') or 'N/D'))} · 🏷 {html.escape(str(row.get('dgt_label') or '?'))} · 📍 {loc}",
         ]
         if row.get("pros"):
@@ -163,8 +200,9 @@ def format_top10_ranking(
         title = html.escape(str(row.get("title") or "Coche")[:65])
         url = html.escape(str(row.get("url") or ""))
         prov = html.escape(str(row.get("province") or row.get("city") or "España"))
+        badge = {"chollo": "🔥 ", "buena": "✅ "}.get((row.get("analysis") or {}).get("deal", ""), "")
         lines.append(
-            f"{prefix}{new_mark} <b>[{sc_val}/100{exc_mark}]</b> <a href=\"{url}\">{title}</a>\n"
+            f"{prefix}{new_mark} {badge}<b>[{sc_val}/100{exc_mark}]</b> <a href=\"{url}\">{title}</a>\n"
             f"   💶 {_fmt_eur(row.get('effective_price'))} · {_fmt_km(row.get('km'))} · {row.get('year') or 'N/D'} · 📍 {prov}"
         )
     if dashboard_url:
