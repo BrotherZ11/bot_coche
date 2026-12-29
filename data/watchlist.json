@@ -8,5 +8,18 @@
   "https://www.autosmoliere.es/coche-ocasion/skoda-fabia-1-0-tsi-selection-dsg-85-kw-115-cv/217990419/",
   "https://www.clicars.com/coches-segunda-mano-ocasion/comprar-peugeot-208-208-1-2-hybrid-style-e-dcs6-110-100-compacto-automatico-2025-146884",
   "https://clemenauto.com/vehiculos/opel-corsa-3717567",
-  "https://www.flexicar.es/coches-ocasion/peugeot-208-allure-hybrid-100-e"
+  "https://www.flexicar.es/coches-ocasion/peugeot-208-allure-hybrid-100-e",
+  {
+    "url": "https://www.milanuncios.com/peugeot-de-segunda-mano/peugeot-208-allure-hybrid-100-edcs6-605454560.htm",
+    "overrides": {
+      "title": "Peugeot 208 Allure HYBRID 100 eDCS6",
+      "province": "Huelva",
+      "fuel": "Híbrido",
+      "price_cash": 15990,
+      "km": 7228,
+      "year": 2025,
+      "has_camera": true,
+      "has_screen": true
+    }
+  }
 ]
