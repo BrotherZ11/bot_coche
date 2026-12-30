@@ -1056,23 +1056,20 @@ class Database:
             out.append(dict(r))
         return out[:limit]
 
-    def get_unverified_autoscout_rows(self, limit: int = 25) -> list[RawListing]:
-        """Devuelve anuncios cacheados de AutoScout24 cuyo precio al contado aun no se ha verificado en ficha."""
+    def get_unreviewed_rows(self, sources: set[str], limit: int = 300) -> list[RawListing]:
+        """Anuncios activos de esas webs cuya ficha nunca se ha abierto, aunque ya no salgan en la busqueda."""
+        marks = ",".join("?" * len(sources))
         with self.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT * FROM listings
-                WHERE source = 'autoscout24'
+                WHERE source IN ({marks})
                   AND user_status != 'discarded'
-                  AND seller_type != 'particular'
-                  AND price_financed IS NULL
-                  AND price_is_financed_only = 0
-                  AND (effective_price IS NULL OR effective_price <= 15500)
-                  AND lower(COALESCE(description, '')) NOT LIKE '%contado%'
-                ORDER BY score DESC
+                  AND url NOT IN (SELECT url FROM reviews)
+                ORDER BY MAX(COALESCE(score, 0), COALESCE(score_10k, 0)) DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (*sorted(sources), limit),
             ).fetchall()
         results: list[RawListing] = []
         for r in rows:

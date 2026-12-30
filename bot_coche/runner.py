@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import Settings
 from .database import Database, utc_now_iso
-from .detail_enricher import apply_cached_reviews, enrich_listings, verify_listings_liveness
+from .detail_enricher import ENRICHABLE_SOURCES, apply_cached_reviews, enrich_listings, verify_listings_liveness
 from .finance import assumptions
 from .models import RawListing
 from .notifier import TelegramNotifier, format_top10_ranking, format_url_analysis_reply, should_notify_listing
@@ -227,15 +227,15 @@ def run_scan(
             runs[src] = (started, finished)
 
     existing_keys = {(r.source, r.external_id) for r in all_raw}
-    unverified_cached = [
-        r for r in db.get_unverified_autoscout_rows(40)
-        if (r.source, r.external_id) not in existing_keys
-    ]
-    all_raw.extend(unverified_cached)
+    # Pendientes de escaneos anteriores que ya no salen en la busqueda; nunca de webs que hoy no responden
+    open_sources = {src for src, st in source_stats.items() if st["status"] == "ok"} & ENRICHABLE_SOURCES
+    backlog = [r for r in db.get_unreviewed_rows(open_sources) if (r.source, r.external_id) not in existing_keys]
 
     # Revision completa antes de recomendar: se reutilizan las de los ultimos 3 dias si el precio no cambia
     apply_cached_reviews(all_raw, db.get_reviews())
-    enriched = enrich_listings(all_raw, settings)
+    enriched = enrich_listings([*all_raw, *backlog], settings)
+    # Si la ficha no se ha podido abrir, lo guardado se queda como estaba
+    all_raw.extend(r for r in backlog if r.review)
     db.save_reviews(all_raw)
     db.record_market_samples(all_raw)
 

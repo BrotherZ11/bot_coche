@@ -267,3 +267,33 @@ def test_market_samples_skip_damaged_and_hook_prices(tmp_path):
     db.record_market_samples([ad(1, 11000), ad(2, 3900), ad(3, 7000, "motor roto, para piezas")])
     with db.connect() as conn:
         assert [r["url"] for r in conn.execute("SELECT url FROM market_samples")] == ["https://x/1"]
+
+
+def test_unreviewed_backlog_is_opened_even_if_not_in_search(tmp_path, monkeypatch):
+    import bot_coche.runner as runner
+
+    cfg = Settings(db_path=tmp_path / "b.db", docs_dir=tmp_path / "docs")
+    db = Database(cfg.db_path)
+
+    def ad(ext, km, year=2020):
+        return RawListing(source="autoscout24", external_id=ext, url=f"https://x/{ext}", title="Toyota Yaris 1.5 Hybrid", make="Toyota",
+                          model="Yaris", year=year, km=km, price_cash=13500, price_listed=13500, effective_price=13500, fuel="Híbrido",
+                          description="Precio al contado: 13.500 €")
+
+    db.upsert_listing(score_listing(ad("abre", 40000), cfg))
+    db.upsert_listing(score_listing(ad("falla", 80000, 2018), cfg))
+
+    def fake_enrich(items, _settings):
+        for item in items:
+            if item.external_id == "abre":
+                item.price_cash = 13500
+                item.review = {"status": "ok", "base": 13500, "at": "2099-01-01T00:00:00+00:00", "fields": {}}
+        return 1
+
+    monkeypatch.setattr(runner, "enrich_listings", fake_enrich)
+    monkeypatch.setattr(runner, "verify_listings_liveness", lambda *a, **k: {"removed_dead": 0})
+    monkeypatch.setattr(runner, "SCRAPER_REGISTRY", {"autoscout24": lambda _s: [ad("nuevo", 60000, 2022)]})
+    runner.run_scan(cfg, send_notifications=False)
+    rows = {r["external_id"]: r for r in db.get_listings(tab="all")}
+    assert rows["abre"]["analysis"]["verified"] is True
+    assert rows["falla"]["price_cash"] == 13500 and rows["falla"]["analysis"]["verified"] is False
